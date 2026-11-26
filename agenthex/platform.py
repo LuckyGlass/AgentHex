@@ -23,6 +23,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 import webbrowser
@@ -44,8 +45,15 @@ INTERVAL_S = 1.0
 # A beat older than this means the process that wrote it is gone, whatever its id.
 STALE_S = 5.0
 TOKEN_HEADER = "X-AgentHex-Token"
+# Nothing on the page comes from elsewhere, runs inline, or is styled inline.
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 # A test or a script that has no page to read the token from may set it beforehand.
 ENV_TOKEN = "AGENTHEX_TOKEN"
+# What is read of a request that is refused, before its connection is closed.
+UNREAD_MAX = 1024 * 1024
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
@@ -56,17 +64,19 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 
 def is_running(*, at_s: float | None = None) -> bool:
     """Whether the platform is running, by its mark. Sound, and not more: two
-    platforms cannot share a port, so there is never a second one to mistake."""
+    platforms cannot share a port, so there is never a second one to mistake. A mark
+    that cannot be read, or that names no beat or no process, is no mark."""
     try:
         mark = json.loads(registry.mark_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        beat = float(mark["beat"])
+        pid = int(mark["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
         return False
-    beat = float(mark.get("beat", 0))
     if (at_s if at_s is not None else time.time()) - beat > STALE_S:
         return False
     from agenthex import process
 
-    return process.is_alive(int(mark.get("pid", -1)))
+    return process.is_alive(pid)
 
 
 def write_mark(port: int | None = None) -> None:
@@ -81,10 +91,12 @@ def write_mark(port: int | None = None) -> None:
 
 
 def read_mark() -> dict[str, Any] | None:
+    """The mark as it was written, or None when there is none that can be read."""
     try:
-        return json.loads(registry.mark_path().read_text(encoding="utf-8"))
+        mark = json.loads(registry.mark_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return mark if isinstance(mark, dict) else None
 
 
 def clear_mark() -> None:
@@ -129,7 +141,14 @@ class Keeper:
         """Beat until told to stop. The mark is written every beat, so that a command
         can tell that the platform is alive."""
         while should_stop is None or not should_stop.is_set():
-            write_mark(port)
+            try:
+                write_mark(port)
+            except OSError as exc:
+                # Every call reads the mark, and on Windows a file cannot be replaced
+                # while it is being read. The mark still gives the beat before, and the
+                # next beat writes it again. A keeper that stopped here would take the
+                # clocks of every bus with it.
+                print(f"AgentHex could not write its mark: {exc}", file=sys.stderr)
             try:
                 self.tick()
             except Exception:
@@ -180,13 +199,16 @@ def _check_owner_command(args: list[str]) -> None:
         raise HexError("not_owner_command", f"Given here only as {wanted}", {"args": args})
 
 
-def run_owner_command(bus_dir: Path, args: list[str]) -> dict[str, Any]:
-    """Run one of the owner's commands on a bus, as the command line would."""
+def run_owner_command(bus_dir: Path, args: list[str], *, clock: Clock | None = None) -> dict[str, Any]:
+    """Run one of the owner's commands on a bus, as the command line would, and on the
+    platform's clock: there is one time, the keeper's (plan section 6.5)."""
     from agenthex import cli
 
     _check_owner_command(args)
     out = io.StringIO()
-    code = cli.run([*args, "--bus", str(bus_dir)], out=out, agenthex_running=True)
+    # The bus is named before the command: an action underneath a command, as `rotate`
+    # is underneath `key`, would refuse `--bus` given after it.
+    code = cli.run(["--bus", str(bus_dir), *args], clock=clock, out=out, agenthex_running=True)
     lines = out.getvalue().strip().splitlines()
     payload = json.loads(lines[-1]) if lines else {"ok": False, "error": {"code": "no_output", "message": ""}}
     if code != 0 or not payload.get("ok"):
@@ -215,8 +237,8 @@ def destroy(workspace: str, *, confirm: bool) -> dict[str, Any]:
     return {"destroyed": str(bus_dir), "workspace": workspace}
 
 
-def make_bus(workspace: str) -> dict[str, Any]:
-    bus_dir, key = busdir.create(Path(workspace))
+def make_bus(workspace: str, *, clock: Clock | None = None) -> dict[str, Any]:
+    bus_dir, key = busdir.create(Path(workspace), clock=clock)
     entry = registry.upsert(str(Path(workspace).resolve()), bus_dir)
     return {"bus": _bus_view(entry), "key": key, "shown_once": True}
 
@@ -273,10 +295,22 @@ class Handler(BaseHTTPRequestHandler):
             raise HexError("bad_json", "The body must be a JSON object.")
         return body
 
+    def _unread(self) -> None:
+        """Read what came with a request that will not be carried out, before the
+        connection is closed: one closed with something unread is reset on Windows,
+        and the one asking would lose the refusal. At most the first megabyte."""
+        length = int(self.headers.get("Content-Length") or 0)
+        while 0 < length <= UNREAD_MAX:
+            chunk = self.rfile.read(min(length, 64 * 1024))
+            if not chunk:
+                return
+            length -= len(chunk)
+
     def _file(self, name: str) -> None:
         path = WEB_DIR / name
         if not path.is_file() or path.parent != WEB_DIR:
             self.send_response(HTTPStatus.NOT_FOUND)
+            self.send_header("Content-Security-Policy", _CSP)
             self.end_headers()
             return
         data = path.read_bytes()
@@ -286,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", MIME.get(path.suffix, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+        # The page takes no inline script and no inline style, and none is allowed.
+        self.send_header("Content-Security-Policy", _CSP)
         self.end_headers()
         self.wfile.write(data)
 
@@ -302,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(self.platform.buses())
             elif url.path == "/api/bus/status":
                 self._reply(self.platform.bus_status(_param(url, "w")))
+            elif url.path == "/api/bus/metrics":
+                self._reply(self.platform.bus_metrics(_param(url, "w")))
             elif url.path == "/api/bus/log":
                 query = parse_qs(url.query)
                 self._reply(
@@ -309,6 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                         _param(url, "w"),
                         after=_int_param(query, "after"),
                         limit=_int_param(query, "limit"),
+                        msg_id=_int_param(query, "msg_id"),
                         tag=(query.get("tag") or [None])[0],
                     )
                 )
@@ -324,9 +362,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - the name is the library's
         if not self._accepted_host():
+            self._unread()
             self._reply({"ok": False, "error": {"code": "bad_host", "message": "This address serves its own pages only."}}, 403)
             return
         if self.headers.get(TOKEN_HEADER) != self.platform.token:
+            self._unread()
             self._reply({"ok": False, "error": {"code": "bad_token", "message": "Only the platform's own page may change anything."}}, 403)
             return
         url = urlparse(self.path)
@@ -401,33 +441,55 @@ class Platform:
 
         store = self._read(workspace)
         try:
-            from agenthex.rules import packages
-
             return {
                 "ok": True,
                 **status.status(store, store.now),
-                "packages": packages.views(store, store.now),
                 "settings": settingsmod.describe(settingsmod.load(store)),
             }
         finally:
             store.close()
 
-    def bus_log(self, workspace: str, *, after: int | None, limit: int | None, tag: str | None) -> dict[str, Any]:
+    def bus_log(
+        self,
+        workspace: str,
+        *,
+        after: int | None,
+        limit: int | None,
+        tag: str | None,
+        msg_id: int | None = None,
+    ) -> dict[str, Any]:
         from agenthex.rules import owner
 
         store = self._read(workspace)
         try:
-            return {"ok": True, **owner.log(store, store.now, tag=tag, after=after, limit=limit)}
+            return {
+                "ok": True,
+                **owner.log(store, store.now, tag=tag, after=after, limit=limit, msg_id=msg_id),
+            }
+        finally:
+            store.close()
+
+    def bus_metrics(self, workspace: str) -> dict[str, Any]:
+        """The figures and the advice, for the owner alone (D32, D33)."""
+        from agenthex import metrics
+
+        store = self._read(workspace)
+        try:
+            return {
+                "ok": True,
+                "figures": metrics.figures(store, store.now),
+                "advice": metrics.advice(store, store.now),
+            }
         finally:
             store.close()
 
     def command(self, workspace: str, args: list[str]) -> dict[str, Any]:
-        return {"ok": True, **run_owner_command(_bus_dir_of(workspace), args)}
+        return {"ok": True, **run_owner_command(_bus_dir_of(workspace), args, clock=self.clock)}
 
     def make_bus(self, workspace: str) -> dict[str, Any]:
         if not workspace.strip():
             raise HexError("no_workspace", "Give the path of the workspace to make the bus in.")
-        return {"ok": True, **make_bus(workspace.strip())}
+        return {"ok": True, **make_bus(workspace.strip(), clock=self.clock)}
 
     def destroy(self, workspace: str, *, confirm: bool) -> dict[str, Any]:
         return destroy(workspace, confirm=confirm)

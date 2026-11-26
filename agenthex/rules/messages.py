@@ -519,6 +519,7 @@ def ask_due(store: Store, now: int, ref: str) -> None:
                 member_id,
                 f"Your answer to message {ask_id} ({ask['kind']} from {from_role}) is overdue.",
                 about=f"msg:{ask_id}",
+                warning="reply_overdue",
             )
 
 

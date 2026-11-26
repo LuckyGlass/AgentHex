@@ -279,7 +279,8 @@ def test_a_closing_bus_closes_when_its_last_unreachable_member_is_ejected(bus, w
 
     bus.call("admin", "eject", "coder", "--reason", "it never came back", "--confirm", "coder")
     assert bus_state(bus) == "closed"
-    assert events(bus)[-2:] == ["member.ejected", "bus.closed"]
+    # The override keeps its reason (D16), as a fact of its own after the ejection.
+    assert events(bus)[-3:] == ["member.ejected", "owner.override", "bus.closed"]
 
 
 def test_close_on_a_bus_that_nobody_is_on_closes_it_at_once(bus, workspace):
@@ -338,7 +339,8 @@ def test_a_member_that_stays_on_a_closing_bus_can_be_ejected(bus, two):
 
     bus.call("admin", "eject", "coder", "--reason", "it stays without a handoff", "--confirm", "coder")
     assert bus_state(bus) == "closed"
-    assert events(bus)[-2:] == ["member.ejected", "bus.closed"]
+    # The override keeps its reason (D16), as a fact of its own after the ejection.
+    assert events(bus)[-3:] == ["member.ejected", "owner.override", "bus.closed"]
 
 
 def test_the_owner_may_close_the_bus_without_a_vote(bus, workspace):

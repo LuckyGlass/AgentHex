@@ -122,7 +122,8 @@ CREATE TABLE events (
     at_ms INTEGER NOT NULL,
     kind TEXT NOT NULL,
     ref TEXT,
-    actor_member_id INTEGER REFERENCES members(id)
+    actor_member_id INTEGER REFERENCES members(id),
+    detail TEXT
 );
 CREATE INDEX events_kind ON events(kind, at_ms);
 
@@ -181,10 +182,18 @@ CREATE UNIQUE INDEX package_paths_one_holder ON package_paths(path_key) WHERE lo
 class Store:
     """One connection to the store of one bus."""
 
-    def __init__(self, conn: sqlite3.Connection, clock: clockmod.Clock, path: Path) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        clock: clockmod.Clock,
+        path: Path,
+        *,
+        readonly: bool = False,
+    ) -> None:
         self.conn = conn
         self.clock = clock
         self.path = path
+        self.readonly = readonly
         self._in_tx = False
 
     # ---- opening and closing
@@ -215,12 +224,27 @@ class Store:
             conn.execute("PRAGMA busy_timeout=5000;")
             conn.execute("PRAGMA foreign_keys=ON;")
         conn.row_factory = sqlite3.Row
-        store = cls(conn, clock or clockmod.SystemClock(), path)
+        store = cls(conn, clock or clockmod.SystemClock(), path, readonly=readonly)
         if create:
             # Not inside a transaction: executescript commits whatever is open first.
             conn.executescript(SCHEMA)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
+        else:
+            store._bring_up_to_date()
         return store
+
+    def _bring_up_to_date(self) -> None:
+        """A store made by an earlier build gets what this one expects of it.
+
+        There is one addition so far: a detail kept with an event, for the reason the
+        owner gives for an override (D16). A view opens read-only and asks nothing.
+        """
+        if self.readonly:
+            return
+        columns = {str(row["name"]) for row in self.conn.execute("PRAGMA table_info(events)")}
+        if columns and "detail" not in columns:
+            with self.transaction():
+                self.conn.execute("ALTER TABLE events ADD COLUMN detail TEXT")
 
     def close(self) -> None:
         self.conn.close()

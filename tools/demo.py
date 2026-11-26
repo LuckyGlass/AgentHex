@@ -4,9 +4,14 @@
 
 Everything is done the way an agent would do it: one `agenthex` command after
 another, each a process of its own, with nothing injected and nothing faked. The
-only shortcuts are short settings, so that the whole thing takes under a minute
-instead of an hour, and a scratch workspace that is removed afterwards unless one
-is given. Every command is printed before what it printed.
+walkthrough starts by doing what the owner does, which is to start AgentHex: while
+it is not running a bus is stopped and nothing on it may be changed, and while it
+is, it keeps the clock of every bus (D66, D67). The only shortcuts are short
+settings, so that the whole thing takes about a minute instead of an hour, and a
+scratch workspace and a scratch registry that are removed afterwards unless a
+workspace is given. Every command is printed before what it printed.
+
+While it runs, the control panel of this platform is at the address it prints.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -40,18 +46,64 @@ SETTINGS = {
     "away_max": "10s",
 }
 POLL = "5s"
+# The platform's mark is fresh when its last beat is less than this old.
+FRESH_S = 3.0
+
+
+def free_port() -> int:
+    """A port nobody holds, for the platform of this walkthrough."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 class Demo:
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, home: Path) -> None:
         self.workspace = workspace
         self.bus = workspace / ".agenthex"
+        self.home = home
         self.key = ""
+        self.platform: subprocess.Popen[str] | None = None
+        self.port = 0
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT)
         env["PYTHONIOENCODING"] = "utf-8"
+        # The registry and the mark are this walkthrough's own.
+        env["AGENTHEX_HOME"] = str(home)
         env.pop("AGENTHEX_BUS", None)
+        env.pop("AGENTHEX_TOKEN", None)
         self.env = env
+
+    def start(self) -> None:
+        """Start AgentHex for this walkthrough, as the owner starts it.
+
+        Nothing on a bus may change while it is not running (D67), and it is what
+        keeps the clocks (D66).
+        """
+        self.port = free_port()
+        argv = [sys.executable, "-m", "agenthex", "serve", "--port", str(self.port), "--no-open"]
+        self.platform = subprocess.Popen(
+            argv, cwd=self.workspace, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        mark = self.home / "platform.json"
+        limit = time.monotonic() + 30
+        while time.monotonic() < limit:
+            try:
+                beat = float(json.loads(mark.read_text(encoding="utf-8"))["beat"])
+            except (OSError, ValueError, KeyError):
+                beat = 0.0
+            if time.time() - beat < FRESH_S:
+                return
+            time.sleep(0.2)
+        raise SystemExit("STOPPED: AgentHex did not start, so nothing can be shown.")
+
+    def stop(self) -> None:
+        if self.platform is not None:
+            self.platform.terminate()
+            try:
+                self.platform.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.platform.kill()
 
     def run(self, *args: object) -> dict[str, Any]:
         """One command, one process. It must succeed, or the walkthrough stops."""
@@ -153,7 +205,10 @@ def join(demo: Demo, role: str, voters: list[str]) -> dict[str, Any]:
 
 
 def walkthrough(demo: Demo) -> None:
-    print("AgentHex walkthrough: one bus, three members, a real clock, short settings.")
+    print(
+        "AgentHex walkthrough: one bus, three members, a real clock, short settings.\n"
+        f"The platform of this walkthrough is running: its control panel is at http://127.0.0.1:{demo.port}/"
+    )
     made = demo.step("the owner makes a bus", "create", "--workspace", demo.workspace)
     demo.key = made["key"]
     for key, value in SETTINGS.items():
@@ -206,12 +261,12 @@ def walkthrough(demo: Demo) -> None:
 
     # ---- presence: away, a probe, and unreachable
     #
-    # A call is the proof of life: whoever calls is seen, and needs no probe. So the
-    # owner's own look is what advances the bus here, while planner and reviewer say
-    # nothing; only coder is active, and it has declared itself away.
+    # A call is the proof of life: whoever calls is seen, and needs no probe. Nobody
+    # has to advance the bus here: the platform does it on its own clock, while
+    # planner and reviewer say nothing and coder has declared itself away.
     demo.step("coder declares a long task", "away", "--as", "coder", "30s", "--note", "full test suite")
     demo.wait(6, "planner and reviewer have said nothing for 6s, with an interval of 5s")
-    demo.step("the owner looks: the System has sent a probe to whoever was quiet", "status")
+    demo.step("the owner looks, and changes nothing: the platform's clock has sent the probes", "status")
     demo.wait(6, "a probe gives one more interval, 5s, and neither of them says anything")
     demo.step("the owner looks: whoever did not answer its probe is unreachable", "status")
     demo.step("planner reads: the others are told", "recv", "--as", "planner")
@@ -261,17 +316,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.workspace:
         workspace = args.workspace.resolve()
         workspace.mkdir(parents=True, exist_ok=True)
-        demo = Demo(workspace)
-        walkthrough(demo)
-        print(f"\nThe bus is kept at {demo.bus}")
+        parent = workspace
     else:
         parent = Path(tempfile.mkdtemp(prefix="agenthex-demo-"))
-        try:
-            workspace = parent / "workspace"
-            workspace.mkdir()
-            walkthrough(Demo(workspace))
-        finally:
+        workspace = parent / "workspace"
+        workspace.mkdir()
+    demo = Demo(workspace, parent / "agenthex-home")
+    try:
+        demo.start()
+        walkthrough(demo)
+    finally:
+        demo.stop()
+        if not args.workspace:
             shutil.rmtree(parent, ignore_errors=True)
+    if args.workspace:
+        print(
+            f"\nThe bus is kept at {demo.bus}, and the platform of the walkthrough has stopped."
+            " To go on with it by hand, start AgentHex in this directory with"
+            f" AGENTHEX_HOME set to {demo.home}."
+        )
     return 0
 
 

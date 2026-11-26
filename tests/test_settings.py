@@ -25,6 +25,12 @@ THE_DEFAULTS = {
     "probe_factor": 1.0,
     "away_max": {"ms": 30 * MINUTE, "for": "30m"},
     "warn_uncollected": False,
+    "advice.min_samples": 5,
+    "advice.too_short_share": 0.5,
+    "advice.too_long_share": 0.5,
+    "advice.late_share": 0.25,
+    "advice.came_back_share": 0.5,
+    "advice.folder_share": 0.8,
 }
 
 TWO_KINDS = '{"question": {"reply": true}, "report": {"reply": false}}'
@@ -176,3 +182,29 @@ def test_config_set_needs_a_key_and_a_value(bus: Bus) -> None:
     for args in (("config", "set", "ask_hold"), ("config", "set"), ("config", "ask_hold")):
         code, out = attempt(bus, *args)
         assert (code, out["error"]["code"]) == (2, BAD_ARGUMENT)
+
+
+@pytest.mark.parametrize("text, value", [("1", 1), ("12", 12)])
+def test_the_least_an_advice_needs_is_a_whole_number_of_cases(bus: Bus, text: str, value: int) -> None:
+    bus.call("config", "set", "advice.min_samples", text)
+    assert bus.call("config")["settings"]["advice.min_samples"] == value
+
+
+@pytest.mark.parametrize(
+    "key, text, value",
+    [
+        ("advice.too_short_share", "0.75", 0.75),
+        ("advice.late_share", "0", 0.0),
+        ("advice.came_back_share", "1", 1.0),
+        ("advice.too_long_share", "1/2", None),
+        ("advice.folder_share", "1.5", None),
+        ("advice.min_samples", "0", None),
+        ("advice.min_samples", "many", None),
+    ],
+)
+def test_the_lines_of_the_advice_are_shares(bus: Bus, key: str, text: str, value: float | None) -> None:
+    if value is None:
+        bus.call("config", "set", key, text, ok=False)
+        return
+    bus.call("config", "set", key, text)
+    assert bus.call("config")["settings"][key] == value

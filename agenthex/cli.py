@@ -36,6 +36,20 @@ def _member(p: argparse.ArgumentParser) -> None:
     p.add_argument("--as", dest="member", required=True, metavar="ROLE")
 
 
+def _member_optional(p: argparse.ArgumentParser) -> None:
+    """`--as` on an action that may have been given before the action already."""
+    p.add_argument("--as", dest="member", default=argparse.SUPPRESS, metavar="ROLE")
+
+
+def _member_before(p: argparse.ArgumentParser) -> None:
+    """Take `--as` before an action as well as after it.
+
+    With SUPPRESS as the default, the value stays in place when the action's own
+    `--as` is not given, and is replaced when it is.
+    """
+    p.add_argument("--as", dest="member", default=argparse.SUPPRESS, metavar="ROLE", help=argparse.SUPPRESS)
+
+
 def _limits(p: argparse.ArgumentParser, *, wait: bool) -> None:
     if wait:
         p.add_argument("--wait", type=float, default=0.0, metavar="SEC")
@@ -73,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     admin = p.add_subparsers(dest="admin_command", metavar="ACTION", required=True)
     p = admin.add_parser("release", help="take the lock off paths, whichever package holds it")
     p.add_argument("paths", nargs="+")
+    p.add_argument("--reason", required=True, help="why: it is recorded (D16)")
     p.add_argument("--confirm", help="the first path, given again")
 
     p = admin.add_parser("eject", help="remove a member")
@@ -140,12 +155,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--handoff", required=True)
 
     p = sub.add_parser("wp", help="work packages")
+    _member_before(p)
     wp = p.add_subparsers(dest="wp_command", metavar="ACTION", required=True)
 
     def wp_command(name: str, help_: str) -> argparse.ArgumentParser:
         q = wp.add_parser(name, help=help_)
         if name not in ("show", "list"):
-            _member(q)
+            _member_optional(q)
         return q
 
     q = wp_command("open", "make a package")
@@ -191,15 +207,21 @@ def build_parser() -> argparse.ArgumentParser:
     wp_command("list", "the packages, by state when one is given").add_argument("--state")
 
     p = sub.add_parser("lock", help="the paths a package holds")
+    _member_before(p)
     lk = p.add_subparsers(dest="lock_command", metavar="ACTION", required=True)
     for name, help_ in (("add", "lock paths for a package you hold"), ("release", "unlock paths")):
         q = lk.add_parser(name, help=help_)
-        _member(q)
+        _member_optional(q)
         q.add_argument("wp_id", type=int)
         q.add_argument("paths", nargs="+")
     lk.add_parser("list", help="the locks there are").add_argument("--wp", type=int, dest="wp_id")
 
     # Anyone.
+    p = sub.add_parser("monitor", help="the bus in the terminal: a read, for the owner")
+    p.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
+
+    p = sub.add_parser("metrics", help="how the bus has been used, and what that says about the settings: a read")
+
     p = sub.add_parser("status", help="what is on the bus, at a glance: a read")
 
     p = sub.add_parser("log", help="the whole log with receipts")
@@ -326,6 +348,10 @@ def _execute(args: argparse.Namespace, store: Store, now: int, actor_id: int | N
         return owner.close_bus(store, now)
     if command == "admin" and args.admin_command == "eject":
         return owner.eject(store, now, role=args.role, reason=args.reason, confirm=args.confirm)
+    if command == "metrics":
+        from agenthex import metrics
+
+        return {"figures": metrics.figures(store, now), "advice": metrics.advice(store, now)}
     if command == "status":
         from agenthex.rules import status
 
@@ -335,16 +361,19 @@ def _execute(args: argparse.Namespace, store: Store, now: int, actor_id: int | N
     if command == "wp":
         return _wp(args, store, now, actor)
     if command == "lock":
-        assert actor is not None
         if args.lock_command == "list":
+            # A look: anyone may, and it needs no member.
             return locks.listing(store, wp_id=args.wp_id)
+        assert actor is not None
         if args.lock_command == "add":
             return locks.claim(store, now, wp_id=args.wp_id, actor=actor, paths=list(args.paths))
         return locks.release(store, now, wp_id=args.wp_id, actor=actor, paths=list(args.paths))
     if command == "admin" and args.admin_command == "release":
         if args.confirm != args.paths[0]:
             raise BadArgument("The confirmation is the first path, given again with --confirm.", {"confirm": args.paths[0]})
-        return locks.force_release(store, now, list(args.paths))
+        if not args.reason.strip():
+            raise BadArgument("--reason is required: why the lock is taken off")
+        return locks.force_release(store, now, list(args.paths), reason=args.reason.strip())
     raise BadArgument(f"unknown command {command!r}")
 
 
@@ -387,6 +416,40 @@ def _spec(text: str) -> str:
         return Path(text[1:]).read_text(encoding="utf-8")
     except OSError as exc:
         raise BadArgument(f"--spec could not be read: {exc}") from exc
+
+
+def _split_monitor(argv: list[str]) -> tuple[str | None, list[str]] | None:
+    """When `monitor` is the command: the bus it was pointed at, and its own arguments.
+
+    `--bus DIR` may stand anywhere, as with every command; the monitor's own
+    arguments are whatever else follows `monitor`.
+    """
+    rest: list[str] = []
+    override: str | None = None
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--bus" and i + 1 < len(argv):
+            override = argv[i + 1]
+            i += 2
+            continue
+        rest.append(argv[i])
+        i += 1
+    if not rest or rest[0] != "monitor":
+        return None
+    return override, rest[1:]
+
+
+def _takes_a_member(args: argparse.Namespace) -> bool:
+    """Whether a command of `wp` or `lock` is one a member makes, and not a look.
+
+    These are the commands whose `--as` argparse cannot require on its own, since it
+    may have been given before the action.
+    """
+    if args.command == "wp":
+        return args.wp_command not in ("show", "list")
+    if args.command == "lock":
+        return args.lock_command != "list"
+    return False
 
 
 def _needs_platform(args: argparse.Namespace) -> bool:
@@ -465,6 +528,14 @@ def run(
     try:
         if hasattr(out, "reconfigure"):
             out.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        split = _split_monitor([str(a) for a in (argv or [])])
+        if split is not None:
+            # The monitor is a view and not a call: it prints text and parses its own
+            # arguments, so everything after `monitor` is left to it.
+            from agenthex import monitor
+
+            override, after = split
+            return monitor.main(after, bus_dir=busdir.resolve(Path.cwd(), override))
         args = build_parser().parse_args(argv)
         if args.command is None or args.command == "serve":
             # With no command the owner gets the platform: its pages in a new tab.
@@ -478,6 +549,9 @@ def run(
                 open_browser=(not args.no_open) if args.command == "serve" else True,
             )
         _validate(args)
+        if _takes_a_member(args) and getattr(args, "member", None) is None:
+            # `--as` may come before or after the action of `wp` and `lock`; it must come.
+            raise BadArgument("--as is required: the member in whose name the call is made")
         if _needs_platform(args):
             running = agenthex_running if agenthex_running is not None else platformmod.is_running()
             if not running:
@@ -519,6 +593,10 @@ def run(
                         now = store.now
                         settling.settle(store, now, actor_id=actor_id)
                         payload = _execute(args, store, now, actor_id)
+                        # What the operation changed may end a round of offering: the
+                        # last member offered acknowledging the announcement is not a
+                        # deadline, and only this look sees it.
+                        packages.check_rounds(store, now)
             finally:
                 store.close()
     except HexError as exc:

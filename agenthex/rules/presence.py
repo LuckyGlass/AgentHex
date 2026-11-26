@@ -180,7 +180,14 @@ def away(
         "UPDATE members SET away_until_ms = ?, away_note = ? WHERE id = ?",
         (until, note, int(actor["id"])),
     )
-    events.record(store, now, events.MEMBER_AWAY, f"member:{int(actor['id'])}", int(actor["id"]))
+    events.record(
+        store,
+        now,
+        events.MEMBER_AWAY,
+        f"member:{int(actor['id'])}",
+        int(actor["id"]),
+        detail={"until_ms": until, "capped": duration_ms > cap},
+    )
     arm_quiet(store, now, int(actor["id"]))
     return {
         "role": actor["role"],

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from agenthex.store import Store
 
 # The bus.
@@ -10,6 +12,8 @@ BUS_CLOSING = "bus.closing"
 BUS_CLOSED = "bus.closed"
 CONFIG_CHANGED = "config.changed"
 KEY_ROTATED = "key.rotated"
+# An override by the owner, with the reason given for it (D16).
+OWNER_OVERRIDE = "owner.override"
 
 # Members.
 MEMBER_ADMITTED = "member.admitted"
@@ -58,14 +62,25 @@ def record(
     kind: str,
     ref: str | int | None = None,
     actor_member_id: int | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> int:
     """Append a fact. `ref` names what it is about: `msg:12`, `member:3`, `bus`.
 
-    A rule that changes something records it here, in the same transaction.
+    A rule that changes something records it here, in the same transaction. What
+    the fact needs beyond its name, such as the reason the owner gave for an
+    override, is kept with it as `detail`.
     """
+    import json
+
     cursor = store.run(
-        "INSERT INTO events (at_ms, kind, ref, actor_member_id) VALUES (?, ?, ?, ?)",
-        (now, kind, None if ref is None else str(ref), actor_member_id),
+        "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
+        (
+            now,
+            kind,
+            None if ref is None else str(ref),
+            actor_member_id,
+            None if detail is None else json.dumps(detail, ensure_ascii=False),
+        ),
     )
     assert cursor.lastrowid is not None
     return int(cursor.lastrowid)

@@ -54,7 +54,7 @@ def settle(store: Store, now: int, *, actor_id: int | None = None) -> int:
     while True:
         due = pending.take_due(store, now)
         if not due:
-            return ran
+            break
         ran += len(due)
         if ran > MAX_ROUNDS:
             raise RuntimeError("a settling did not come to an end")
@@ -66,6 +66,7 @@ def settle(store: Store, now: int, *, actor_id: int | None = None) -> int:
     # A round of offering also ends when everybody offered has answered, which is
     # not a deadline and has no row: it is looked for after the deadlines.
     packages.check_rounds(store, now)
+    return ran
 
 
 def settle_due(store: Store, now: int) -> int:

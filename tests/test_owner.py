@@ -368,8 +368,10 @@ def test_log_filters_by_tag_starting_id_and_limit(bus: Bus) -> None:
     assert listed("--tag", "nothing") == []
     assert listed("--after", ids[1]) == [ids[2], ids[3]]
     assert listed("--after", ids[3]) == []
-    assert listed("--limit", 2) == ids[:2]
-    assert listed("--after", ids[0], "--limit", 2) == [ids[1], ids[2]]
+    # The limit keeps the newest, shown oldest first, as the predecessor's log did.
+    assert listed("--limit", 2) == ids[-2:]
+    assert listed("--limit", 1) == ids[-1:]
+    assert listed("--after", ids[0], "--limit", 2) == [ids[2], ids[3]]
     assert listed("--tag", "review", "--after", ids[1]) == [ids[3]]
 
 

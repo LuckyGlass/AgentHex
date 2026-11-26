@@ -117,14 +117,20 @@ def refresh() -> list[dict[str, Any]]:
     """Bring what the registry says of each bus up to date.
 
     A bus whose directory is gone is forgotten: the registry holds places, and that
-    place holds nothing. Reads only, apart from the registry itself.
+    place holds nothing. One that is there and cannot be read at this moment is kept
+    as it was recorded, and is looked at again next time. Reads only, apart from the
+    registry itself.
     """
     registry = load()
     changed = False
     kept: list[dict[str, Any]] = []
     for entry in registry["buses"]:
-        state = read_state(entry.get("bus_dir", ""))
+        bus_dir = Path(entry.get("bus_dir", ""))
+        state = read_state(bus_dir)
         if state is None:
+            if (bus_dir / storemod.DB_FILE).exists():
+                kept.append(entry)
+                continue
             changed = True
             continue
         if entry.get("state") != state:

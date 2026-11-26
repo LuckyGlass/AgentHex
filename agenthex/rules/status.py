@@ -42,6 +42,8 @@ def status(store: Store, now: int) -> dict[str, Any]:
         "members": [presence.member_view(store, now, row) for row in live],
         "proposals": proposals,
         "asks": asks,
+        "packages": _packages(store, now),
+        "locks": _locks(store)["locks"],
         "warnings": _count(store, "warning"),
         "next_deadlines": _next_deadlines(store),
     }
@@ -69,6 +71,20 @@ def _awaiting_view(store: Store, row: Any) -> dict[str, Any]:
     if holder is not None:
         view["holder"] = holder["role"]
     return view
+
+
+def _packages(store: Store, now: int) -> list[Any]:
+    """The packages that have not ended, as the package rules show them."""
+    from agenthex.rules import packages
+
+    return packages.views(store, now)
+
+
+def _locks(store: Store) -> dict[str, Any]:
+    """The locks there are, each with the package that holds it."""
+    from agenthex.rules import locks
+
+    return locks.listing(store)
 
 
 def _asks(store: Store) -> list[Any]:

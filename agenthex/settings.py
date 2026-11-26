@@ -33,6 +33,14 @@ DEFAULTS: dict[str, Any] = {
     "probe_factor": 1.0,
     "away_max": 30 * clockmod.MINUTE,
     "warn_uncollected": False,
+    # The advice (plan section 16.3). A rule speaks once it has `min_samples` cases
+    # to go on, and when the share it reads crosses its line. A share is 0 to 1.
+    "advice.min_samples": 5,
+    "advice.too_short_share": 0.5,
+    "advice.too_long_share": 0.5,
+    "advice.late_share": 0.25,
+    "advice.came_back_share": 0.5,
+    "advice.folder_share": 0.8,
 }
 
 DURATIONS = (
@@ -46,6 +54,14 @@ DURATIONS = (
 )
 NUMBERS = ("probe_factor",)
 SWITCHES = ("warn_uncollected",)
+COUNTS = ("advice.min_samples",)
+SHARES = (
+    "advice.too_short_share",
+    "advice.too_long_share",
+    "advice.late_share",
+    "advice.came_back_share",
+    "advice.folder_share",
+)
 
 
 def is_duration(key: str) -> bool:
@@ -122,6 +138,22 @@ def parse(key: str, text: str, settings: dict[str, Any]) -> Any:
             raise BadArgument(f"{key} must be a number") from exc
         if value <= 0:
             raise BadArgument(f"{key} must be greater than zero")
+        return value
+    if key in COUNTS:
+        try:
+            value = int(text)
+        except ValueError as exc:
+            raise BadArgument(f"{key} is a whole number of cases") from exc
+        if value < 1:
+            raise BadArgument(f"{key} is one case or more")
+        return value
+    if key in SHARES:
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise BadArgument(f"{key} must be a number") from exc
+        if not 0 <= value <= 1:
+            raise BadArgument(f"{key} is a share, between 0 and 1")
         return value
     if key in SWITCHES:
         if text.lower() in ("on", "true", "1", "yes"):

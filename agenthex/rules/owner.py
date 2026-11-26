@@ -109,6 +109,13 @@ def eject(
         (EJECTED, now, reason, member_id),
     )
     events.record(store, now, events.MEMBER_EJECTED, f"member:{member_id}")
+    events.record(
+        store,
+        now,
+        events.OWNER_OVERRIDE,
+        f"member:{member_id}",
+        detail={"command": "admin eject", "role": member["role"], "reason": reason.strip()},
+    )
     pending.cancel(store, pending.MEMBER_QUIET, member_id)
     # Its inbox closes with its credential: nothing more is delivered to it.
     store.run(
@@ -134,20 +141,30 @@ def log(
     tag: str | None = None,
     after: int | None = None,
     limit: int | None = None,
+    msg_id: int | None = None,
 ) -> dict[str, Any]:
-    """The whole log with receipts, for whoever looks. It is a read."""
+    """The whole log with receipts, for whoever looks. It is a read.
+
+    `limit` keeps the newest: the last `limit` messages, shown oldest first, as the
+    predecessor's `log` did. `msg_id` asks for one message by its id, and the other
+    filters mean nothing then: the answer holds that message or nothing.
+    """
     clauses: list[str] = []
     params: list[Any] = []
-    if tag is not None:
-        clauses.append("tag = ?")
-        params.append(tag)
-    if after is not None:
-        clauses.append("id > ?")
-        params.append(after)
+    if msg_id is not None:
+        clauses.append("id = ?")
+        params.append(msg_id)
+    else:
+        if tag is not None:
+            clauses.append("tag = ?")
+            params.append(tag)
+        if after is not None:
+            clauses.append("id > ?")
+            params.append(after)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT * FROM messages {where} ORDER BY id"
-    if limit is not None:
-        sql += " LIMIT ?"
+    if limit is not None and msg_id is None:
+        sql = f"SELECT * FROM (SELECT * FROM messages {where} ORDER BY id DESC LIMIT ?) ORDER BY id"
         params.append(limit)
     out = []
     for row in store.all(sql, params):

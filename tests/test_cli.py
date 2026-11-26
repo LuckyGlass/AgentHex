@@ -265,6 +265,22 @@ def test_join_status_is_nobodys_call(bus: Bus, monkeypatch: pytest.MonkeyPatch) 
     assert reached == [(7, "a-key"), (7, "a-key")]
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_the_monitor_is_handed_its_bus_wherever_it_is_named(
+    bus: Bus, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], before: bool
+) -> None:
+    """`monitor` is a view and not a call: it takes over, with the bus wherever it was named."""
+    from agenthex import monitor
+
+    seen: list[tuple[list[str], Path]] = []
+    monkeypatch.setattr(monitor, "main", lambda after, *, bus_dir: seen.append((after, bus_dir)) or 0)
+    argv = ["--bus", str(bus.dir), "monitor", "--once"] if before else ["monitor", "--once", "--bus", str(bus.dir)]
+    out = io.StringIO()
+    code = cli.run(argv, clock=bus.clock, out=out, start_platform=False)
+    assert code == 0 and out.getvalue() == ""
+    assert seen == [(["--once"], bus.dir)]
+
+
 def test_a_key_is_one_argument_whatever_it_starts_with(bus: Bus, monkeypatch: pytest.MonkeyPatch) -> None:
     """A key is hex (`identity.new_token`), so it may begin with a digit: after `--key`
     it is read whole. A credential never is on the command line: it is read from its file."""

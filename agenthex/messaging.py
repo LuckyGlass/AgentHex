@@ -115,8 +115,20 @@ def notify(
     )
 
 
-def warn(store: Store, now: int, member_id: int, body: str, *, about: str | None = None) -> int:
-    """A warning: issued once by the rule that armed it (D50)."""
+def warn(
+    store: Store,
+    now: int,
+    member_id: int,
+    body: str,
+    *,
+    about: str | None = None,
+    warning: str | None = None,
+) -> int:
+    """A warning: issued once by the rule that armed it (D50).
+
+    `warning` names which of the four it is (`reply_overdue`, `vote_overdue`,
+    `offer_overdue`, `delivery_overdue`), so that the figures can count each apart.
+    """
     msg_id = post(
         store,
         now,
@@ -125,7 +137,13 @@ def warn(store: Store, now: int, member_id: int, body: str, *, about: str | None
         recipient_ids=[member_id],
         about=about,
     )
-    events.record(store, now, events.WARNING_ISSUED, f"msg:{msg_id}")
+    events.record(
+        store,
+        now,
+        events.WARNING_ISSUED,
+        f"msg:{msg_id}",
+        detail=None if warning is None else {"warning": warning},
+    )
     return msg_id
 
 

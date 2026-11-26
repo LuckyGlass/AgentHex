@@ -811,6 +811,7 @@ def vote_due(store: Store, now: int, ref: str) -> None:
         f"Your vote is overdue on proposal {msg_id}, {_subject(store, msg)}.\n"
         f'Answer it with `vote {msg_id} --accept` or `vote {msg_id} --reject "reason"`.',
         about=f"msg:{msg_id}",
+        warning="vote_overdue",
     )
 
 
