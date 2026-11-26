@@ -33,23 +33,18 @@ It is local-first: one machine, any number of agent platforms, no network servic
 
 ## Trying it
 
-The core of one bus is built far enough to run (stage S1). Work packages, locks, the platform and the panels are not yet. From a checkout, with Python 3.12 or later:
+The core of one bus is built (stage S1), and so is the platform that runs it: the clock of every bus, and the pages the owner opens in a browser. Work packages and locks are being built (stage S2). The terminal monitor, figures and advice, and the installer are not there yet.
+
+From a checkout, with Python 3.12 or later:
 
 ```
 uv pip install --python <python> -e .
-python tools/demo.py
+agenthex
 ```
 
-`tools/demo.py` is a walkthrough on a real clock, through the real command line: three members join one bus, ask and answer, one answer is enough for an ask, members that go quiet are probed and marked unreachable, an unanswered ask is withdrawn, and the session ends. It takes about a minute, prints every command with what it printed, and leaves nothing behind. The settings are shortened for the occasion; on a real bus the same waits are minutes.
+`agenthex` with no command starts the platform in the background and opens its control panel at `http://127.0.0.1:7364/`. `agenthex serve --no-open` starts it without opening a browser, and `--port` chooses another port.
 
-Until the platform is built (S3), a bus has no clock of its own: a deadline advances when a command settles, so the walkthrough's waits are advanced by its own `status` and `recv` calls. A timer can be started by hand with `agenthex timer --bus DIR`.
-
-By hand, from inside the directory that is to be the workspace (every command finds the bus by walking up, so `--bus` is needed only from somewhere else):
-
-```
-agenthex create --workspace .          the bus exists; the key is shown once
-agenthex config                        the settings
-```
+On the control panel you make a bus by giving the path of a workspace, and the bus key is shown once. A bus takes a member's commands only while the platform is running: without it a command that would change something answers `agenthex_not_running`, and a look still answers.
 
 A member joins with a profile, a small JSON file:
 
@@ -58,6 +53,8 @@ A member joins with a profile, a small JSON file:
  "characteristics": "slices work and integrates", "responsibilities": "the plan",
  "poll_interval": "5m"}
 ```
+
+Then, from inside the workspace (every command finds the bus by walking up, so `--bus` is needed only from somewhere else):
 
 ```
 agenthex join --as planner --profile planner.json --key <key>     the first member is admitted at once
@@ -74,13 +71,19 @@ agenthex send --as planner --to coder --kind question --body "Which file holds t
 agenthex recv --as coder
 agenthex ack --as coder --msg-id <id>
 agenthex send --as coder --to planner --kind report --reply-to <id> --body "store.py."
-agenthex status                      what is on the bus, for the owner
-agenthex log                         the whole log with receipts
+agenthex status                           what is on the bus, at a glance
+agenthex log                              the whole log with receipts
 agenthex end --as planner --note "done"   then a vote from every member, and each leaves
 agenthex leave --as coder --handoff "where I am, what is next"
 ```
 
 Every command prints one line of JSON. Exit codes are 0 for success, 1 for failure and 2 for a bad argument.
+
+To see all of it happen without typing, run the walkthrough. It starts a platform of its own, prints the address of that platform's control panel so that you can watch, and stops the platform when it ends:
+
+```
+python tools/demo.py
+```
 
 ## Documentation
 

@@ -2,9 +2,9 @@
 
 Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24; [section 23](#23-changes) lists what changed and why.
 
-**What is built:** S1, the core of a bus, is implemented on the branch `s1-bus-core` and passes its tests; `tools/demo.py` runs it end to end. It covers sections 6 to 10 and 14.1 for the commands that exist, and the commands `create`, `key rotate`, `config`, `close`, `admin eject`, `join`, `send`, `recv`, `ack`, `vote`, `end`, `roster`, `away`, `leave`, `status` and `log`.
+**What is built:** S1, the core of a bus, and S2, work packages and locks, are implemented on the branch `s1-bus-core` and pass their tests; so is the backend of S3: the registry, the clock that settles every open bus, the JSON interface of the pages, and the stopped bus. `tools/demo.py` runs a bus end to end, with a platform of its own. The commands that exist are `create`, `key rotate`, `config`, `close`, `admin eject`, `admin release`, `join`, `send`, `recv`, `ack`, `vote`, `end`, `roster`, `away`, `leave`, `wp`, `lock`, `status`, `log` and `serve`.
 
-**Decided but not built:** everything of S2 onwards, and three things that are described among the rules because that is where they belong: the platform that runs in the background and keeps the clock of every open bus (D66), the stopped bus (D67, and with it that a bus is made only while AgentHex is running), and the registry (D60). Until S3 a bus has no clock but its calls, `agenthex timer --bus DIR` can be started by hand from a terminal, and a bus takes a member's call whether or not anything else is running.
+**Decided but not built:** the pages of the control panel and of one bus are being finished; the terminal monitor, the figures and advice, and installing AgentHex to start with the machine or at login (S4) are not started.
 
 ## 1. How to read this plan
 
@@ -619,7 +619,12 @@ Thresholds and switches are configuration stored on the bus. Only the owner may 
 | `probe_factor` | the probe's deadline, as a multiple of the declared interval | 1 (P03) |
 | `away_max` | the longest a member may declare itself `away` for (D46) | 30 min (P10) |
 | `warn_uncollected` | warn a member about mail it never collected (D13) | off |
-| advice rules | for each rule in section 16.3, the threshold at which it speaks | section 16.3 |
+| `advice.min_samples` | how many cases a rule of the advice needs before it speaks (section 16.3) | 5 |
+| `advice.too_short_share` | the share of repeats that means a deadline is too short | 0.5 |
+| `advice.too_long_share` | the share that means a hold is too long | 0.5 |
+| `advice.late_share` | the share of late answers that means a deadline is out of step with how long answers take | 0.25 |
+| `advice.came_back_share` | the share of unreachable members that come back which means the presence rule is too eager | 0.5 |
+| `advice.folder_share` | how much of its folder a package locks before directories should be lockable | 0.8 |
 
 Initial values are first guesses. They exist to be changed on the evidence of the pilot.
 
@@ -643,7 +648,7 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | Owner | `create --workspace DIR` | makes a bus: its directory, the System, a place on the clock; shows the key once. Also on the control panel. Only while AgentHex is running. |
 | | `key rotate` | new key, old one invalid |
 | | `config set <key> <value>` | changes a setting and announces it |
-| | `admin release <path>...` | takes locks off paths; confirmation |
+| | `admin release <path>... --reason "..." --confirm <first path>` | takes locks off paths, whichever package holds them; the reason is recorded; the first path is given again as the confirmation |
 | | `admin eject <role> --reason "..."` | removes a member; confirmation |
 | | `close` | puts the bus into `closing` |
 | | `destroy` | control panel only; a closed bus; a second confirmation |
@@ -656,7 +661,7 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | | `end --note "..."` | proposes to end the session |
 | | `roster` | who is present, with profiles, states and `away` |
 | | `away <duration> --note "..."` | declares a long task |
-| | `wp open <title> --spec <text|FILE> [--named role,...] [--path p,...] [--take]` | makes a package; with `--take` takes it in the same call |
+| | `wp open <title> --spec <text|@FILE> [--named role,...] [--path p]... [--take [--in <time>]]` | makes a package; with `--take` takes it in the same call |
 | | `wp take <id> [--in <time>]` | takes it, claims its paths, returns it whole |
 | | `wp note <id> "..."` | writes the progress note, returns the one before |
 | | `wp deliver <id> --note "..."` | hands it over |
@@ -665,13 +670,14 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | | `wp accept <id>` | requester only |
 | | `wp rework <id> --note "..."` | requester only; back to `taken` |
 | | `wp drop <id> --reason "..."` | requester only |
-| | `wp show <id>`, `wp list [state]` | anyone |
+| | `wp show <id>`, `wp list [--state STATE]` | anyone |
 | | `lock add <wp_id> <path>...`, `lock release <wp_id> <path>...`, `lock list` | paths of a package the member holds |
 | | `leave --handoff "..."` | departs |
 | Anyone | `config` | lists the settings |
-| | `log` | the whole log with receipts; filters by tag, starting id and limit |
+| | `log [--tag T] [--after <id>] [--limit <n>]` | the log with receipts; the limit keeps the newest |
 | Owner | `agenthex` | starts the platform and opens the control panel in a browser |
-| | `monitor [--bus DIR]` | the read-only view in the terminal |
+| | `monitor [--once] [--json] [--show] [--role R] [--package ID]` | the read-only view in the terminal. It prints text, not JSON. Not built. |
+| | `metrics` | the figures and the advice (section 16.3). A read. Not built. |
 
 ## 15. Data model
 
@@ -745,6 +751,22 @@ Advice is for the owner alone. It appears in the views and is never sent as a me
 
 The waiting time of an ask runs from the moment it is sent to the moment its answer arrives. It is also shown in its three parts, the receiver's own delay in fetching it, the hold, and the time spent answering, so that a long wait can be read at once.
 
+### 16.4 The interface of the pages
+
+The pages are one page served by the platform, with two routes on the hash: `#/` the control panel and `#/bus?w=<workspace>` the panel of one bus. It fetches JSON, and changes nothing but through the owner's commands:
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/buses` | the platform, running or not, and every bus with its state and member counts |
+| `POST /api/buses` | makes a bus in a workspace; answers the key once |
+| `POST /api/buses/destroy` | destroys a closed bus, with the second confirmation |
+| `GET /api/bus/status?w=` | what `status` shows, with the settings, the packages and the locks |
+| `GET /api/bus/log?w=` | the log, as the `log` command gives it; `msg_id=<id>` asks for one message |
+| `GET /api/bus/metrics?w=` | the figures and the advice |
+| `POST /api/bus/command` | runs one of the owner's commands on the bus |
+
+The server listens on the loopback address only, accepts no `Host` header but its own, and answers no POST that does not carry the token it gave its own page (I59 to I61).
+
 ## 17. Telling agents how to join
 
 ### 17.1 The skill
@@ -809,13 +831,15 @@ The control panel and the panels listen on the loopback address only and accept 
 | --- | --- | --- |
 | **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the settling by itself, with no member calling (until S3 a timer started by hand stands in for the platform's clock) | the scripted-member tests cover every rule of sections 6 to 10; the settling test and the timer test pass |
 | **S2 Packages and locks** | packages with every state and command; the two rounds; the delivery time; locks; the progress note; the events the metrics need | the scripted-member tests cover every rule of sections 11 and 12 |
-| **S3 The platform** | the registry; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
+| **S3 The platform** | built so far: the registry, the clock, the JSON interface, the stopped bus. Remaining: the pages; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
 | **S4 Delivery** | `SKILL.md`; the single executable; installing it, set to start with the machine or at login; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
 | **S5 Pilot** | a small real task with two or three platforms, beside the predecessor | the owner is satisfied and chooses the moment to switch |
 
 S1 finished is already usable: members can coordinate by message with membership and presence. Packages are a layer on top of that.
 
 Settings are expected to change during and after the pilot; that is what they are for. The pilot also decides whether directories become lockable.
+
+**Where things stand (2026-11-26):** S1 and S2 are built and tested, 355 tests in all. S3 is built as far as its backend; its pages are being finished. S2 was built by a second engineer on the brief `docs/handoff-s2.md`, inside a boundary of four files, and brought in by the first.
 
 ## 20. Not in scope
 
@@ -852,7 +876,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D13 | Uncollected mail | no warning for now; a switch, off by default | agreed |
 | D14 | Settings | thresholds are bus configuration; only the owner changes them; changes are announced | agreed |
 | D15 | Session end | a proposal accepted by every present member; the owner may close at any time | agreed |
-| D16 | Removal | owner only, with a recorded reason and a confirmation | agreed |
+| D16 | Removal | owner only, with a recorded reason and a confirmation | agreed; the reason is kept with the event of the override (I57) |
 | D17 | Delivery | one executable on `PATH`, not a library; first built from the existing Python code; the backend may change | agreed |
 | D18 | Skill | belongs to the tool; shipped as `SKILL.md`; installed by each platform's own installer | agreed |
 | D19 | Name and licence | AgentHex; open source on GitHub; MIT | agreed |
@@ -960,6 +984,23 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I46 | A blank handoff, reason or note is a bad argument | 8.6, 8.10 |
 | I47 | The id of the timer is the one written in its mark, not the one returned when it was started: on Windows under a virtual environment that is the launcher's | 6.4 |
 | I48 | The read-only proof compares the bytes of the database and of the log that existed before a view ran; the shared-memory index is not part of it | 18.3 |
+| I49 | A package with nobody named is announced twice: by a `report` in the requester's name, and by the System's `offer` of round two | 11.4 |
+| I50 | A named member that is `away` hears that the package was made, and owes no receipt for the round | 11.5 |
+| I51 | Rework keeps the assignee's note, clears the delivery time, and carries what the requester wants in a `report`; `extend` may set a first delivery time | 11.2, 11.7 |
+| I52 | The announcement of the current round is the latest open message about the package whose data names the round | 11.4 |
+| I53 | The System's round of an offer is a system message of kind `offer` | 4, 11.4 |
+| I54 | A package is kept in `packages`, whom it names in `package_named`, and its paths in `package_paths`; a lock is a row of `package_paths` that is locked, and one path is locked by one package at most | 15 |
+| I55 | The rules of S2 refuse with these codes: `unknown_package`, `package_state`, `not_assignee`, `not_requester`, `named_member_not_present`, `package_not_named`, `invalid_package_state`, `invalid_delivery_time`, `invalid_path`, `wildcard_path`, `path_outside_workspace`, `lock_conflict` (with every conflict), `lock_not_held` | 11, 12 |
+| I56 | `--spec @FILE` reads the specification from a file | 14.2 |
+| I57 | `admin release` takes `--reason`, and an override by the owner keeps its reason in the event, in a `detail` kept with it; a store made before that is brought up to date when it is next opened to write | 8.10 |
+| I58 | `--in` with `wp open` is given only with `--take`; a named role is found in any spelling of its case; a title is one line | 11.1 |
+| I59 | AgentHex's own directory is `.agenthex` under the user's home directory: `registry.json` there, and `platform.json`, the platform's mark. `AGENTHEX_HOME` points somewhere else, for a test | 5.3, 6.4 |
+| I60 | `agenthex` with no command, or `agenthex serve`, starts the platform and opens the browser; the port is 7364 unless `--port` says otherwise, and it is bound exclusively, so there is never a second platform | 5.1 |
+| I61 | The page gets the platform's token from a meta tag and sends it back on every POST; `AGENTHEX_TOKEN` may set it beforehand, for a test or a script. The page is plain HTML, CSS and JavaScript in three files, and takes no inline script or style | 16.4, 18.4 |
+| I62 | From the page the owner may run only `config set`, `close`, `key rotate`, `admin eject` and `admin release`, each by the command line's own code | 16.4 |
+| I63 | `status` carries the packages that have not ended and the locks | 16.2 |
+| I64 | `log` with a limit keeps the newest messages, shown oldest first | 14.2 |
+| I65 | A command whose rule is not written answers `not_built`, in the contract's own form | 14.1 |
 
 ### 21.3 Open until the pilot
 
