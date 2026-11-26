@@ -29,6 +29,8 @@ MESSAGE_SENT = "message.sent"
 MESSAGE_ACKNOWLEDGED = "message.acknowledged"
 MESSAGE_WITHDRAWN = "message.withdrawn"
 ASK_HELD = "ask.held"
+# A receiver was shown an ask that nobody holds: the fetch of a direct ask.
+ASK_FETCHED = "ask.fetched"
 ASK_HOLD_ENDED = "ask.hold_ended"
 ASK_ANSWERED = "ask.answered"
 

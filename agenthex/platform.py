@@ -44,6 +44,12 @@ HOST = "127.0.0.1"
 INTERVAL_S = 1.0
 # A beat older than this means the process that wrote it is gone, whatever its id.
 STALE_S = 5.0
+# How often, and with what pause, the mark is read again while it is being replaced.
+MARK_READ_TRIES = 12
+MARK_READ_WAIT_S = 0.004
+# The most a request to the pages may carry, and the most that is read of one refused.
+BODY_MAX = 64 * 1024
+UNREAD_MAX = 1024 * 1024
 TOKEN_HEADER = "X-AgentHex-Token"
 # Nothing on the page comes from elsewhere, runs inline, or is styled inline.
 _CSP = (
@@ -62,15 +68,35 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 # ---- the mark
 
 
+def _mark_text() -> str | None:
+    """The text of the mark, or None when there is none.
+
+    Read again when the file cannot be opened for a moment. On Windows it cannot be
+    while the platform is replacing it, which is about once a second; a member's
+    call that reached for it at that instant would otherwise be told that AgentHex
+    is not running.
+    """
+    for attempt in range(MARK_READ_TRIES):
+        try:
+            return registry.mark_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if attempt + 1 < MARK_READ_TRIES:
+                time.sleep(MARK_READ_WAIT_S)
+    return None
+
+
 def is_running(*, at_s: float | None = None) -> bool:
     """Whether the platform is running, by its mark. Sound, and not more: two
-    platforms cannot share a port, so there is never a second one to mistake. A mark
+    platforms cannot share the port, so there is never a second one to mistake. A mark
     that cannot be read, or that names no beat or no process, is no mark."""
     try:
-        mark = json.loads(registry.mark_path().read_text(encoding="utf-8"))
+        text = _mark_text()
+        mark = {} if text is None else json.loads(text)
         beat = float(mark["beat"])
         pid = int(mark["pid"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return False
     if (at_s if at_s is not None else time.time()) - beat > STALE_S:
         return False
@@ -92,9 +118,12 @@ def write_mark(port: int | None = None) -> None:
 
 def read_mark() -> dict[str, Any] | None:
     """The mark as it was written, or None when there is none that can be read."""
+    text = _mark_text()
+    if text is None:
+        return None
     try:
-        mark = json.loads(registry.mark_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        mark = json.loads(text)
+    except ValueError:
         return None
     return mark if isinstance(mark, dict) else None
 
@@ -232,9 +261,33 @@ def destroy(workspace: str, *, confirm: bool) -> dict[str, Any]:
         store.close()
     if state != CLOSED:
         raise HexError("bus_not_closed", f"Only a closed bus can be destroyed; this one is {state}.", {"state": state})
-    shutil.rmtree(bus_dir)
-    registry.remove(workspace)
+    # The directory is moved aside first, which is one step; then the registry forgets
+    # the bus; then what was moved aside goes. A failure between the steps leaves a
+    # bus that the registry still knows, and never a half-removed one it points at.
+    aside = bus_dir.with_name(f"{bus_dir.name}.destroying-{time.time_ns()}")
+    _move_aside(bus_dir, aside)
+    try:
+        registry.remove(workspace)
+    except BaseException:
+        os.replace(aside, bus_dir)
+        raise
+    shutil.rmtree(aside, ignore_errors=True)
     return {"destroyed": str(bus_dir), "workspace": workspace}
+
+
+def _move_aside(bus_dir: Path, aside: Path) -> None:
+    """Rename the directory, trying again: on Windows it cannot be while a reader
+    holds a file in it, and the platform's clock opens the store about once a second."""
+    last: OSError | None = None
+    for attempt in range(20):
+        try:
+            os.replace(bus_dir, aside)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.05 if attempt < 19 else 0)
+    assert last is not None
+    raise last
 
 
 def make_bus(workspace: str, *, clock: Clock | None = None) -> dict[str, Any]:
@@ -249,6 +302,10 @@ def make_bus(workspace: str, *, clock: Clock | None = None) -> dict[str, Any]:
 class Handler(BaseHTTPRequestHandler):
     server_version = "AgentHex"
     platform: "Platform"
+    # The page asks twice a second. On one connection kept for its requests there is
+    # no new connection for each, and nothing to be cut off in between. Every answer
+    # says how long it is, which a kept connection needs.
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the name is the library's
         pass  # A program that runs for days does not log every request.
@@ -271,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:")
+        self.send_header("Content-Security-Policy", _CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
@@ -283,8 +340,14 @@ class Handler(BaseHTTPRequestHandler):
         self._reply({"ok": False, "error": payload}, status)
 
     def _body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > 64 * 1024:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise HexError("bad_length", "Content-Length is not a number.") from exc
+        if length < 0:
+            raise HexError("bad_length", "Content-Length is less than nothing.")
+        if length > BODY_MAX:
+            self._unread(length)
             raise HexError("body_too_large", "The request is larger than anything the pages send.")
         raw = self.rfile.read(length) if length else b""
         try:
@@ -295,11 +358,15 @@ class Handler(BaseHTTPRequestHandler):
             raise HexError("bad_json", "The body must be a JSON object.")
         return body
 
-    def _unread(self) -> None:
+    def _unread(self, length: int | None = None) -> None:
         """Read what came with a request that will not be carried out, before the
         connection is closed: one closed with something unread is reset on Windows,
         and the one asking would lose the refusal. At most the first megabyte."""
-        length = int(self.headers.get("Content-Length") or 0)
+        if length is None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
         while 0 < length <= UNREAD_MAX:
             chunk = self.rfile.read(min(length, 64 * 1024))
             if not chunk:
@@ -308,9 +375,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _file(self, name: str) -> None:
         path = WEB_DIR / name
-        if not path.is_file() or path.parent != WEB_DIR:
+        # A name with a slash at its end, or two together, is not the name of a file:
+        # `/app.js/` would otherwise be the script.
+        whole = name and not name.endswith("/") and "//" not in name and "\\" not in name
+        if not whole or not path.is_file() or path.parent != WEB_DIR:
             self.send_response(HTTPStatus.NOT_FOUND)
             self.send_header("Content-Security-Policy", _CSP)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         data = path.read_bytes()
@@ -410,6 +481,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows a reusable address lets a second server share the port. One platform.
     allow_reuse_address = False
+    # Connections wait in a queue before a thread takes them. The library's queue
+    # holds five; a page that polls, and a test that asks in bursts, overflowed it,
+    # and a connection that finds no room is cut off before it is answered.
+    request_queue_size = 128
 
 
 class Platform:

@@ -672,7 +672,16 @@ def _reopen(
         """,
         (OPEN_PKG, now, wp_id),
     )
-    events.record(store, now, events.PACKAGE_RETURNED, _ref(wp_id), sender, detail={"cause": cause})
+    # Who held it is kept with the fact: after a succession the row no longer says
+    # who held the package when it was returned.
+    events.record(
+        store,
+        now,
+        events.PACKAGE_RETURNED,
+        _ref(wp_id),
+        sender,
+        detail={"cause": cause, "assignee_member_id": row["assignee_member_id"]},
+    )
     members = store.present_members()
     recipients = [row["requester_member_id"], *(member["id"] for member in members)]
     if tell_old_assignee:

@@ -267,7 +267,42 @@ def _resolve_actor(store: Store, bus_dir: Path, role: str | None) -> int | None:
     return int(member["id"])
 
 
-def _execute(args: argparse.Namespace, store: Store, now: int, actor_id: int | None) -> dict[str, Any]:
+def _is_a_look(args: argparse.Namespace) -> bool:
+    """A command that changes nothing, whether or not the platform is running.
+
+    No command of a member, and nothing that shows a credential once.
+    """
+    if args.command in ("status", "log", "metrics"):
+        return True
+    if args.command == "config":
+        return args.set is None
+    if args.command == "wp":
+        return args.wp_command in ("show", "list")
+    if args.command == "lock":
+        return args.lock_command == "list"
+    return False
+
+
+def _is_a_look_only_when_stopped(args: argparse.Namespace) -> bool:
+    """What is a look on a stopped bus, and only there.
+
+    `recv` is a member's call: while the platform runs, it refreshes the member's
+    presence and may make it the holder of an ask. `join --status` shows an
+    applicant its credential once, which is a change.
+    """
+    if args.command == "recv":
+        return True
+    return args.command == "join" and args.status is not None and getattr(args, "member", None) is None
+
+
+def _execute(
+    args: argparse.Namespace,
+    store: Store,
+    now: int,
+    actor_id: int | None,
+    *,
+    pure: bool = False,
+) -> dict[str, Any]:
     actor = store.member(actor_id) if actor_id is not None else None
     bus_dir = store.path.parent
     command = args.command
@@ -288,7 +323,7 @@ def _execute(args: argparse.Namespace, store: Store, now: int, actor_id: int | N
         )
     if command == "recv":
         assert actor is not None
-        return messages.recv(store, now, actor=actor, limit=args.limit, after=args.after)
+        return messages.recv(store, now, actor=actor, limit=args.limit, after=args.after, hold=not pure)
     if command == "ack":
         assert actor is not None
         return messages.ack(store, now, actor=actor, msg_id=args.msg_id, note=args.note)
@@ -322,6 +357,8 @@ def _execute(args: argparse.Namespace, store: Store, now: int, actor_id: int | N
         return members.leave(store, now, actor=actor, handoff=args.handoff)
     if command == "join":
         if args.status is not None:
+            if pure:
+                return members.join_status(store, now, request=args.status, key=args.key, may_show=False)
             return members.join_status(store, now, request=args.status, key=args.key)
         if not args.member:
             raise BadArgument("--as is required: the role you ask to join as")
@@ -552,15 +589,14 @@ def run(
         if _takes_a_member(args) and getattr(args, "member", None) is None:
             # `--as` may come before or after the action of `wp` and `lock`; it must come.
             raise BadArgument("--as is required: the member in whose name the call is made")
-        if _needs_platform(args):
-            running = agenthex_running if agenthex_running is not None else platformmod.is_running()
-            if not running:
-                raise HexError(
-                    "agenthex_not_running",
-                    "AgentHex is not running, and nothing can be changed on a bus while it is not."
-                    " Wait, and tell the owner, who starts it with `agenthex`.",
-                    {"hint": "a look still answers: recv, log, status, config"},
-                )
+        running = agenthex_running if agenthex_running is not None else platformmod.is_running()
+        if _needs_platform(args) and not running:
+            raise HexError(
+                "agenthex_not_running",
+                "AgentHex is not running, and nothing can be changed on a bus while it is not."
+                " Wait, and tell the owner, who starts it with `agenthex`.",
+                {"hint": "a look still answers: recv, log, status, config"},
+            )
         clock = clock or SystemClock()
         if args.command == "timer":
             timer.loop(busdir.resolve(Path.cwd(), args.bus), interval_s=args.interval)
@@ -575,7 +611,13 @@ def run(
             }
         else:
             bus_dir = busdir.resolve(Path.cwd(), args.bus)
-            store = Store.open(bus_dir, clock=clock)
+            # A look changes nothing, whether or not the platform is running (D53: no
+            # view ever triggers a settling): it is answered from a store opened so
+            # that it cannot write, and nothing is settled. On a stopped bus a `recv`
+            # and an applicant's `join --status` are looks too (D67): no presence is
+            # refreshed and no ask is given a holder.
+            looking = _is_a_look(args) or (not running and _is_a_look_only_when_stopped(args))
+            store = Store.open(bus_dir, clock=clock, readonly=looking)
             try:
                 # An applicant holds the key, not a credential: a join is nobody's call.
                 actor_id = (
@@ -583,20 +625,23 @@ def run(
                     if args.command == "join"
                     else _resolve_actor(store, bus_dir, getattr(args, "member", None))
                 )
-                settling.load_rules()
-                if args.command == "recv" and args.wait > 0:
-                    payload = _recv_waiting(args, store, actor_id)
-                elif args.command == "join" and args.status is not None and args.wait > 0:
-                    payload = _status_waiting(args, store)
+                if looking:
+                    payload = _execute(args, store, store.now, actor_id, pure=True)
                 else:
-                    with store.transaction():
-                        now = store.now
-                        settling.settle(store, now, actor_id=actor_id)
-                        payload = _execute(args, store, now, actor_id)
-                        # What the operation changed may end a round of offering: the
-                        # last member offered acknowledging the announcement is not a
-                        # deadline, and only this look sees it.
-                        packages.check_rounds(store, now)
+                    settling.load_rules()
+                    if args.command == "recv" and args.wait > 0:
+                        payload = _recv_waiting(args, store, actor_id)
+                    elif args.command == "join" and args.status is not None and args.wait > 0:
+                        payload = _status_waiting(args, store)
+                    else:
+                        with store.transaction():
+                            now = store.now
+                            settling.settle(store, now, actor_id=actor_id)
+                            payload = _execute(args, store, now, actor_id)
+                            # What the operation changed may end a round of offering: the
+                            # last member offered acknowledging the announcement is not a
+                            # deadline, and only this look sees it.
+                            packages.check_rounds(store, now)
             finally:
                 store.close()
     except HexError as exc:

@@ -11,6 +11,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote
 
 from agenthex import clock as clockmod
 from agenthex.errors import HexError
@@ -213,8 +214,9 @@ class Store:
         if create:
             path.parent.mkdir(parents=True, exist_ok=True)
         if readonly:
+            # Quoted: a directory with `#`, `?` or `%` in its name is a path like any other.
             conn = sqlite3.connect(
-                f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5.0, isolation_level=None
+                f"file:{quote(path.as_posix())}?mode=ro", uri=True, timeout=5.0, isolation_level=None
             )
             conn.execute("PRAGMA query_only = ON;")
         else:

@@ -319,7 +319,13 @@ def _free_ask(row: sqlite3.Row) -> bool:
 
 
 def recv(
-    store: Store, now: int, *, actor: sqlite3.Row, limit: int | None = None, after: int | None = None
+    store: Store,
+    now: int,
+    *,
+    actor: sqlite3.Row,
+    limit: int | None = None,
+    after: int | None = None,
+    hold: bool = True,
 ) -> dict[str, Any]:
     """What the member has not acknowledged and may see, in the order of section 7.5.
 
@@ -355,7 +361,21 @@ def recv(
         # (I05). Its next call ends the away first (plan 8.4), so a member is hardly
         # ever away here: this keeps the rule where the rule is.
         rows = [row for row in rows if not _free_ask(row)]
-    _take_hold(store, now, me, rows)
+    if hold:
+        for row in rows:
+            # An ask that nobody holds is this member's from the moment it was sent, as
+            # a direct ask is; there is no hold to record when it was first taken in
+            # hand, so that is recorded here, once for each member. Not on a stopped
+            # bus, where a recv is a look and writes nothing.
+            if row["answer_mode"] is not None and row["holder_member_id"] is None:
+                taken = store.one(
+                    "SELECT 1 FROM events WHERE kind = ? AND ref = ? AND actor_member_id = ?",
+                    (events.ASK_FETCHED, f"msg:{int(row['id'])}", me),
+                )
+                if taken is None:
+                    events.record(store, now, events.ASK_FETCHED, f"msg:{int(row['id'])}", me)
+    if hold:
+        _take_hold(store, now, me, rows)
     return {"role": actor["role"], "messages": [messaging.member_view(store, row) for row in rows]}
 
 
@@ -456,7 +476,7 @@ def member_gone(store: Store, now: int, member_id: int) -> None:
     """
     from agenthex.rules import presence
 
-    presence.release_holds(store, now, member_id)
+    presence.release_holds(store, now, member_id, cause="holder_gone")
     asks = store.all(
         "SELECT * FROM messages WHERE answer_mode IS NOT NULL AND closed_ms IS NULL ORDER BY id"
     )
@@ -535,7 +555,13 @@ def ask_hold_ended(store: Store, now: int, ref: str) -> None:
         return
     msg_id = int(ask["id"])
     store.run("UPDATE messages SET holder_member_id = NULL, hold_until_ms = NULL WHERE id = ?", (msg_id,))
-    events.record(store, now, events.ASK_HOLD_ENDED, f"msg:{msg_id}")
+    events.record(
+        store,
+        now,
+        events.ASK_HOLD_ENDED,
+        f"msg:{msg_id}",
+        detail={"cause": "deadline", "holder_member_id": ask["holder_member_id"]},
+    )
 
 
 @settling.rule(pending.ASK_HARD_DUE)

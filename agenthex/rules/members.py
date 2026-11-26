@@ -263,8 +263,14 @@ def _succeeded(store: Store, succeed: str, role: str) -> sqlite3.Row:
     return predecessor
 
 
-def join_status(store: Store, now: int, *, request: int, key: str) -> dict[str, Any]:
-    """How the request stands. On acceptance, the credential is returned once."""
+def join_status(
+    store: Store, now: int, *, request: int, key: str, may_show: bool = True
+) -> dict[str, Any]:
+    """How the request stands. On acceptance, the credential is returned once.
+
+    `may_show` false is a look on a stopped bus, which changes nothing: the
+    credential then waits for a call made while AgentHex is running.
+    """
     _check_key(store, key)
     msg = store.message(request)
     if msg is None:
@@ -285,16 +291,20 @@ def join_status(store: Store, now: int, *, request: int, key: str) -> dict[str, 
     )
     # Admission records the member on the request, so the credential is found from it.
     member_id = int(data["member"]) if data.get("member") is not None else None
-    credential = (
-        _credential(store, member_id) if state == "accepted" and member_id is not None else None
-    )
-    return {
+    accepted = state == "accepted" and member_id is not None
+    credential = _credential(store, member_id) if accepted and may_show else None
+    out = {
         "request": request,
         "state": state,
         "role": data.get("role"),
         "credential": credential,
         "reason": data.get("reason"),
     }
+    if accepted and not may_show and store.member(member_id) is not None:
+        # Said only when it is so, so that a look on a stopped bus answers as a call does.
+        if not bool(store.member(member_id)["credential_shown"]):
+            out["credential_waits"] = True
+    return out
 
 
 def _credential(store: Store, member_id: int) -> str | None:

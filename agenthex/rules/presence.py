@@ -80,8 +80,15 @@ def touch(store: Store, now: int, member_id: int) -> None:
     arm_quiet(store, now, member_id)
 
 
-def release_holds(store: Store, now: int, member_id: int) -> None:
-    """An ask this member held goes back to the others that may answer it."""
+def release_holds(
+    store: Store, now: int, member_id: int, *, cause: str = "holder_unreachable"
+) -> None:
+    """An ask this member held goes back to the others that may answer it.
+
+    `cause` says why the hold ended before its time: `holder_unreachable`, or
+    `holder_gone` when the member has left, been replaced or been ejected. A hold
+    that runs out is ended by its own rule, with the cause `deadline`.
+    """
     held = store.all(
         "SELECT id FROM messages WHERE holder_member_id = ? AND closed_ms IS NULL", (member_id,)
     )
@@ -92,7 +99,9 @@ def release_holds(store: Store, now: int, member_id: int) -> None:
             (msg_id,),
         )
         pending.cancel(store, pending.ASK_HOLD, msg_id)
-        events.record(store, now, events.ASK_HOLD_ENDED, f"msg:{msg_id}")
+        events.record(
+            store, now, events.ASK_HOLD_ENDED, f"msg:{msg_id}", detail={"cause": cause, "holder_member_id": member_id}
+        )
 
 
 def mark_unreachable(store: Store, now: int, member: sqlite3.Row) -> None:
@@ -203,6 +212,8 @@ def member_view(store: Store, now: int, row: sqlite3.Row) -> dict[str, Any]:
 
     profile = json.loads(row["profile"])
     view: dict[str, Any] = {
+        # The row's id: a deadline names a member by it (`member.quiet` is about `<id>`).
+        "id": int(row["id"]),
         "role": row["role"],
         "platform": row["platform"],
         "characteristics": profile.get("characteristics"),
