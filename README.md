@@ -25,10 +25,62 @@ It is local-first: one machine, any number of agent platforms, no network servic
 3. **Presence is observed.** Normal traffic proves an agent is alive. Only one that has gone quiet is probed, and one that stops answering is treated as unreachable rather than gone, until it returns or is replaced.
 4. **Nobody leaves silently.** Leaving is a unilateral right, but it requires a handoff. Each package in hand carries a note, so even a crash leaves a trail.
 5. **The System speaks, once.** It is a member that no AI plays. Its warnings reach the agent they concern, ahead of everything else in that agent's inbox, and are never repeated; the same warnings are shown to the owner.
-6. **One settling, however it is reached.** Whatever happens on the bus happens through the same step, whether a command asks for it or a deadline has passed. A small background process, the timer, runs that step on the clock, so deadlines are kept even when every agent is stuck. Nothing is lost when it is not running.
+6. **One settling, however it is reached.** Whatever happens on the bus happens through the same step, whether a command asks for it or a deadline has passed. AgentHex itself runs that step on the clock, so deadlines are kept even when every agent is stuck. Nothing is lost when it is not.
 7. **The contract is the command line.** Agents depend on one command and its JSON output. What it is written in can change without them noticing.
 8. **A member is shown only what it needs.** Every operation is one call that returns what it did, so an agent never stops to wait, and never polls for anything.
 9. **A package is taken, never imposed.** Naming an agent puts nobody under an obligation; only its own taking does.
+10. **Nothing changes on a bus unless its clock is running.** AgentHex runs in the background and keeps the clock of every open bus. While it is not running, a bus is stopped: members can look, and change nothing.
+
+## Trying it
+
+The core of one bus is built far enough to run (stage S1). Work packages, locks, the platform and the panels are not yet. From a checkout, with Python 3.12 or later:
+
+```
+uv pip install --python <python> -e .
+python tools/demo.py
+```
+
+`tools/demo.py` is a walkthrough on a real clock, through the real command line: three members join one bus, ask and answer, one answer is enough for an ask, members that go quiet are probed and marked unreachable, an unanswered ask is withdrawn, and the session ends. It takes about a minute, prints every command with what it printed, and leaves nothing behind. The settings are shortened for the occasion; on a real bus the same waits are minutes.
+
+Until the platform is built (S3), a bus has no clock of its own: a deadline advances when a command settles, so the walkthrough's waits are advanced by its own `status` and `recv` calls. A timer can be started by hand with `agenthex timer --bus DIR`.
+
+By hand, from inside the directory that is to be the workspace (every command finds the bus by walking up, so `--bus` is needed only from somewhere else):
+
+```
+agenthex create --workspace .          the bus exists; the key is shown once
+agenthex config                        the settings
+```
+
+A member joins with a profile, a small JSON file:
+
+```
+{"role": "planner", "platform": "zcode",
+ "characteristics": "slices work and integrates", "responsibilities": "the plan",
+ "poll_interval": "5m"}
+```
+
+```
+agenthex join --as planner --profile planner.json --key <key>     the first member is admitted at once
+agenthex join --status <request> --key <key>                      the credential, shown once
+agenthex join --as coder --profile coder.json --key <key>         the second needs every vote
+agenthex vote --as planner --msg-id <request> --accept
+agenthex join --status <request> --key <key>
+```
+
+And then work:
+
+```
+agenthex send --as planner --to coder --kind question --body "Which file holds the lock registry?"
+agenthex recv --as coder
+agenthex ack --as coder --msg-id <id>
+agenthex send --as coder --to planner --kind report --reply-to <id> --body "store.py."
+agenthex status                      what is on the bus, for the owner
+agenthex log                         the whole log with receipts
+agenthex end --as planner --note "done"   then a vote from every member, and each leaves
+agenthex leave --as coder --handoff "where I am, what is next"
+```
+
+Every command prints one line of JSON. Exit codes are 0 for success, 1 for failure and 2 for a bad argument.
 
 ## Documentation
 
@@ -41,10 +93,10 @@ It is local-first: one machine, any number of agent platforms, no network servic
 
 | Stage | Content |
 | --- | --- |
-| S1 | The core of a bus: messages and receipts, asks, presence, proposals, joining and leaving, settling, the timer |
+| S1 | The core of a bus: messages and receipts, asks, presence, proposals, joining and leaving, settling by itself |
 | S2 | Packages and locks |
-| S3 | The platform: registry, control panel, panel of one bus, monitor, figures and advice |
-| S4 | `SKILL.md`, the single executable, documentation |
+| S3 | The platform, running in the background and keeping the clock of every open bus: registry, control panel, panel of one bus, monitor, figures and advice |
+| S4 | `SKILL.md`, the single executable, set to start with the machine, documentation |
 | S5 | Pilot with two or three real platforms, then cut-over |
 
 Details and acceptance criteria are in the [plan](docs/plan.md#19-roadmap-and-acceptance).

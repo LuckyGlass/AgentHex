@@ -1,6 +1,10 @@
 # AgentHex plan
 
-Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24; [section 23](#23-changes) lists what changed and why. Nothing described here has been implemented.
+Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24; [section 23](#23-changes) lists what changed and why.
+
+**What is built:** S1, the core of a bus, is implemented on the branch `s1-bus-core` and passes its tests; `tools/demo.py` runs it end to end. It covers sections 6 to 10 and 14.1 for the commands that exist, and the commands `create`, `key rotate`, `config`, `close`, `admin eject`, `join`, `send`, `recv`, `ack`, `vote`, `end`, `roster`, `away`, `leave`, `status` and `log`.
+
+**Decided but not built:** everything of S2 onwards, and three things that are described among the rules because that is where they belong: the platform that runs in the background and keeps the clock of every open bus (D66), the stopped bus (D67, and with it that a bus is made only while AgentHex is running), and the registry (D60). Until S3 a bus has no clock but its calls, `agenthex timer --bus DIR` can be started by hand from a terminal, and a bus takes a member's call whether or not anything else is running.
 
 ## 1. How to read this plan
 
@@ -60,7 +64,7 @@ These words are used exactly as defined here, in documents, code and discussion.
 | **AgentHex** | the software. It stores and delivers, settles what is due, answers commands, and serves the pages. It never interprets the body of a message. When it needs a fact, it is told in a command or a structured field. |
 | **bus** | the channel: the store, the messages and their receipts, the packages and the locks. Also the unit AgentHex is made of (section 5). |
 | **System** | a special member of the bus. No AI plays it. It is the sender of every system message: proposals, probes, warnings, notices, and the second round of a package offer. It is not a program and runs nothing. |
-| **timer** (provisional name) | the background process of AgentHex, one for each bus, that settles on the clock. It is not the System. |
+| **timer** (provisional name) | the part of AgentHex that settles every open bus on the clock. It is not a process of its own, and it is not the System. |
 | **agent** | a session on some platform. It has a context, a budget of turns, and it can end or crash; none of that is visible to the bus. The word is used only at the boundary of joining and leaving. |
 | **member** | a seat on the bus. Only the bus's own records describe it. Every rule is about members. One agent holds at most one seat at a time. |
 | **owner** | the person who created the bus. Not a member. |
@@ -79,6 +83,7 @@ These words are used exactly as defined here, in documents, code and discussion.
 | **lock** | a cooperative record that a path is taken. It always belongs to a package. |
 | **holder** | the member whose `recv` first returned an ask that needs one answer. |
 | **due**, **hard deadline** | for a thing that waits: the `due` is when it starts to be overdue and the warning is sent; the hard deadline is when waiting ends and AgentHex acts. |
+| **stopped** | what a bus is while AgentHex is not running. Not a stored state, and not `closed`: in a stopped bus nothing may be changed by a member, and the bus is back in use when AgentHex is. |
 | **settling** | the one step by which the bus advances: what is due is settled, oldest first, in one write transaction. |
 | **trigger** | what starts a settling: a command, or the clock. There is no third. |
 | **event** | a fact that has happened on the bus, appended and never changed. |
@@ -90,16 +95,16 @@ These words are used exactly as defined here, in documents, code and discussion.
 
 ### 5.1 A bus is the unit
 
-AgentHex is one platform of any number of independent buses. Nothing of one bus is visible from another (D56).
+AgentHex is one platform of any number of independent buses. Nothing of one bus is visible from another (D56). It runs in the background, and is installed to start with the machine or at login, so that there is always something to keep the clocks (D66).
 
 ```
-AgentHex                      the platform: a local web application
+AgentHex                      the platform: a local program that runs in the background
   control panel               above the buses: lists them, creates them, destroys them
-    bus                       the unit: its directory, its store, the System, the timer
+    bus                       the unit: its directory, its store, the System; its clock is AgentHex's
       panel, monitor          views of that one bus
 ```
 
-Creating a bus makes everything that belongs to it at the same time: its directory and store, the System as a member, and the timer. Nobody sets up any of them apart from the others (D55).
+Creating a bus makes everything that belongs to it at the same time: its directory and store, the System as a member, and its place on AgentHex's clock. Nobody sets up any of them apart from the others (D55).
 
 The contract for members does not change with this. A member knows one bus, through one command and its JSON.
 
@@ -117,7 +122,9 @@ AgentHex writes in three places only: the bus directory, the registry, and the `
 
 ### 5.4 States of a bus
 
-`open`, `closing`, `closed`. A bus is created `open`. It becomes `closing` by the owner's `close` or by an end proposal that passed. It becomes `closed` when it is `closing` and no present member remains. A closed bus stays readable until the owner destroys it.
+`open`, `closing`, `closed` are the states a bus is put into, and they are stored. **`stopped` is not one of them**: it is what any bus is while AgentHex is not running, it follows from that alone, and it is gone when AgentHex is back (section 6.4).
+
+`open`, `closing`, `closed`. A bus is created `open`. It becomes `closing` by the owner's `close` or by an end proposal that passed. It becomes `closed` when it is `closing` and no member is left on the bus (section 8.9). A closed bus stays readable until the owner destroys it.
 
 ## 6. The core: triggers, rules, events, settling
 
@@ -156,7 +163,7 @@ A deadline is set when the event that starts the wait happens, and it is an abso
 | `probe.expire` | when a probe is sent | mark the member unreachable |
 | `vote.due` | when a proposal is made, one row per voter | warn a voter that has not voted |
 | `vote.hard_due` | when a proposal is made | withdraw the proposal |
-| `ask.due` | when an ask is sent, one row per receiver that owes an answer | warn it |
+| `ask.due` | when an ask is sent | warn whoever owes an answer and has not given it |
 | `ask.hold` | when an ask gets a holder | end the hold |
 | `ask.hard_due` | when an ask is sent | withdraw what is unanswered |
 | `offer.due` | when a round starts, one row per member offered | warn one that has not taken the package |
@@ -166,21 +173,37 @@ A deadline is set when the event that starts the wait happens, and it is an abso
 
 When the thing a deadline is about is settled first, its row is marked settled and the rule never runs.
 
-### 6.4 The timer
+### 6.4 Who keeps the clock
 
-AgentHex runs one background process for each bus, the **timer**. It wakes at a fixed interval and runs a settling when anything is due. It does nothing else: it sends nothing that the rules do not call for, and it is not the System (D53).
+**AgentHex keeps the clock of every open bus (D66).** AgentHex is installed to start with the machine or at login (S4) and runs in the background for as long as the machine is on. The control panel and the panels are its pages: closing one is closing a page, and stops no clock. AgentHex looks at every open bus about once a second and runs a settling whenever anything is due.
 
-The timer is there for punctuality. Because a command and the clock advance the bus by the same step, deadlines are kept even when every member is stuck, and the owner's views show the bus as it is. A settling never differs because the timer asked for it.
+A settling run from there is the same settling a command runs, and never differs because the clock asked for it. So deadlines are kept even when every member is stuck, and the owner's views show each bus as it is.
 
-The timer is there for punctuality and for nothing else. If it is not running, nothing is lost and nothing is wrong: the next call settles everything that ran out in the meantime, oldest first.
+That closing the control panel stops no clock is what D58 asked for. The means changed, from one process for each bus to one process for all of them, because of what the experiment below found.
 
-**Each bus keeps its own timer, and the platform has none.** The process that serves the pages settles nothing, so that closing the control panel stops no clock (D58).
+**A bus is `stopped` while AgentHex is not running (D67).** `stopped` is not a stored state: it is what a bus is while AgentHex is not running, and it needs nobody to write it down, so a crash or a power cut cannot leave it wrong. In a stopped bus:
 
-**Its life.** It stops by itself when its bus closes. If it dies otherwise, by a crash, a restart of the machine or a sandbox killing it, it is brought back: any call, at its start, finds that the bus's timer is not running and starts it, and so does the control panel when it is opened. The owner never has to know (D59).
+- a call that would change something, made with a credential by a member or by an applicant, is refused with `agenthex_not_running` and changes nothing: nothing is sent, acknowledged, voted, taken or left;
+- `recv` answers, as a pure look: it shows the inbox and changes nothing, so no presence is refreshed and no ask is held;
+- `create` is refused, because the registry belongs to the platform;
+- a lookup that changes nothing still answers: `log`, `config`, `wp show`, `wp list`;
+- the owner's other commands, given in a terminal, still work.
 
-Two timers on one bus must not happen, and would do no harm if they did: a settling is one `BEGIN IMMEDIATE` transaction, and the second would find nothing left to do. So the check for whether the timer is running needs only to be sound, not perfect.
+So nothing on a bus changes unless its clock is running. The rule for members, in the skill: on that error, wait and tell the owner; do not try again in a tight loop.
 
-**To be tried before S1.** Whether a process started by an agent's call outlives that call, on each platform. It cannot be reasoned out. If it does not, the timer is started at every call only to be killed when the call ends: time is still kept, but not cleanly, and the design must be revisited (D59).
+**Starting again.** When AgentHex starts, every bus the registry holds as open or closing is back in use, and its first settling settles whatever ran out in the meantime, oldest first, exactly as the next call would have (D53).
+
+**Time runs while a bus is stopped (D68).** Every deadline is an absolute moment, and the time AgentHex was down counts like any other. A proposal still waiting at the end of the day is withdrawn when AgentHex starts next morning; a package whose delivery time passed goes back to `open`; and every member is sent one probe, for having been silent for longer than it declared, which it answers with its next call. There is one time, the clock on the wall, and no second time of the bus's own. If AgentHex dies, its buses are stopped until it runs again; how it is started again is a property of how it is installed (S4), not of any bus.
+
+Two settlements of one bus may overlap, the platform's and a waiting call's, and do no harm: a settling is one `BEGIN IMMEDIATE` transaction, and whichever comes second finds nothing left to do.
+
+**No call starts a clock by itself (I27).** A call that waits settles at every look (section 6.2), which is a property of the settling and not a second clock. A call does not start a process to keep time:
+
+- **Started from inside an agent's call, a process does not outlive the call.** This is what the experiment of section 18.3 found on ZCode on 2026-11-26, with `tools/timer_experiment.py`: the call runs inside a Windows job object, a process started from it stays in a job whether it asks to leave or not, and one started this way stopped about one second after the call returned.
+- **Started as a background task of the session, it does.** The platform's own background-task facility keeps a process alive across calls: one started this way ran for several minutes, across about seven calls, and ended cleanly when told to. AgentHex does not depend on this.
+- **Codex and Antigravity have not been tried.** The commands to run are in section 19.
+
+Leaving the job object by other means was not tried, and is not to be tried on the tool's own account: the job is the platform's boundary, and whether a tool may leave it is a question for the owner to put to the platform, not one for the tool to settle.
 
 ### 6.5 The clock is injectable
 
@@ -286,7 +309,7 @@ What can be settled in a reply is an ask. What has to be handed over, and follow
 
 ### 8.1 Creating a bus
 
-The owner creates a bus on the control panel, or with `agenthex create` in a terminal. Either way three things happen at once: the bus directory and store are made, the System comes into being as a member, and the timer is started (D55). The registry gets the bus. Inside a git repository, the bus directory is also added to `.git/info/exclude`, so that credentials are never committed (I11).
+The owner creates a bus on the control panel, or with `agenthex create` in a terminal. Either way three things happen at once: the bus directory and store are made, the System comes into being as a member, and the bus is open, on AgentHex's clock (D55). A bus is made only while AgentHex is running. The registry gets the bus. Inside a git repository, the bus directory is also added to `.git/info/exclude`, so that credentials are never committed (I11).
 
 The bus key is generated and shown once. Only a hash of it is stored, so it really is available only to whoever was there at creation. `key rotate` issues a new one and invalidates the old; admitted members keep working (D04).
 
@@ -304,9 +327,9 @@ A joining agent presents a profile:
 | `responsibilities` | what it intends to take care of |
 | `poll_interval` | the longest it will go without checking its inbox; a promise |
 
-The request becomes a proposal from the System: a system message of kind `join-request` to every member present at that moment. Its content is its body, written by AgentHex from the profile; the structured profile is kept for admission and is not shown (D25).
+The request becomes a proposal from the System: a system message of kind `join-request` to every member on the bus at that moment, a member that is unreachable included (I35). Its content is its body, written by AgentHex from the profile; the structured profile is kept for admission and is not shown (D25).
 
-- **Whose votes count** is fixed when the request is made: the members present at that moment. Every one of them must accept (D27). A member that later leaves or becomes unreachable still owes its vote. Nobody is taken to have agreed by being absent, and no proposal passes while one of them has not voted.
+- **Whose votes count** is fixed when the request is made: the members on the bus at that moment. Every one of them must accept (D27). Nobody is taken to have agreed by being absent, and no proposal passes while a member that is still on the bus has not voted. A member that becomes unreachable still owes its vote. A member that leaves, is replaced or is ejected no longer counts: it can never vote, and a proposal that waited only for it passes at once (I34). Otherwise a bus whose members had all gone quiet would let a newcomer in with nobody's consent, and ejection would not be the remedy for a member that never votes (section 8.10).
 - **A member does not vote on its own succession.** The proposal goes to every member present but the one being succeeded.
 - **A member answers with a vote**, `vote <id> --accept` or `--reject "reason"`. The vote is its receipt; there is no separate acknowledgement.
 - **One rejection refuses the request** at once, with the reason recorded. The applicant is told the reason, and so is every member that voted.
@@ -332,6 +355,7 @@ Joining promises that a member will not go longer than its `poll_interval` witho
 - Every call made with a credential refreshes the member's **last seen** time. Normal traffic is the proof of life.
 - A present member that has not been seen for longer than its declared interval receives a **probe**: a system message to it alone. The probe is answered by acknowledging it; no business reply is wanted (D07).
 - The probe's deadline is one more declared interval, as a multiple set by `probe_factor` (P03). When it passes without an acknowledgement, the member is marked **unreachable**.
+- **A probe is answered by any call of the member**, and not only by acknowledging it: a call is the proof of life.
 - **Unreachable is reversible.** Any later call by that member restores it, and the others are told it is back. Its packages and locks were never touched.
 - When a member is marked unreachable, the others are told, and the notice names the packages it held.
 
@@ -342,8 +366,8 @@ Member states: `present`, `unreachable`, `left`, `replaced`, `ejected`. A member
 - **It is not probed.** During the declared time it is sent no probe and is not marked unreachable.
 - **It is not offered work.** It is not made the holder of an ask, and it is left out when a package is offered to every member present.
 - **It still owes its votes**, and it still receives every message; it reads them when it returns.
-- **It ends by itself.** The member's next call ends it. A member that runs a command in the middle of its task ends its `away` by doing so, and that same call restarts its interval, so nothing is counted against it.
-- **It does not last forever.** Past the declared time the member is treated like any other: it is probed at once, since it is already past its interval, and marked unreachable if the probe is not answered.
+- **It ends by itself.** The member's next call ends it, whatever the call is. A `recv` that is waiting is a call too (I23): a member that has declared `away` keeps none armed, which the skill says (section 17.1).
+- **It does not last forever.** Past the declared time the member is treated like any other: if one more interval passes without a call, it is probed, and marked unreachable if the probe is not answered (I22).
 
 How long a member may declare is capped by `away_max`. A declaration longer than the cap is cut to the cap, and the call says so. A member's estimate of its own task must not decide how long the bus may be held up.
 
@@ -378,11 +402,13 @@ Other members cannot take a package or a lock from an unreachable member. If tha
 
 ### 8.9 Ending a session
 
-Any member may propose to end the session: `agenthex end --note "..."`. The proposal goes through the same vote as a join. Once every member present has accepted (D15):
+Any member may propose to end the session: `agenthex end --note "..."`. The proposal goes to every member on the bus and through the same vote as a join. Once every member present has accepted (D15):
 
 - the bus enters **closing**: no join request is accepted, no new proposal is made, and no new package is made; those already made may be finished, given back or dropped (I17);
 - members leave one by one, each with a handoff;
-- when no present member remains, the bus **closes** and stays readable.
+- when no member is left on the bus, the bus **closes** and stays readable.
+
+A member is on the bus while its state is `present` or `unreachable`. So an unreachable member keeps a closing bus in `closing` until it returns and leaves, or until the owner ejects it (I32). A closed bus is read-only: a member that came back to one could not even leave, and would be stuck on it.
 
 The owner may close the bus at any time, without a vote. That puts it into `closing` the same way; members are told and leave, and one that stays can be ejected (I09). An individual member leaving early is not the end of the session; the rest carry on until someone proposes again.
 
@@ -420,6 +446,8 @@ A proposal is a message in full: it has an id, a time, the System as sender, rec
 ### 9.3 A missing vote waits
 
 A member that becomes unreachable leaves the proposal where it is: neither passed nor refused. If it returns, it votes as usual. If a successor takes its place, the successor owes the vote. Unreachable is reversible, and a proposal withdrawn over a false alarm would have to be made again (D29).
+
+A member that is gone for good is the other case. It does not keep the proposal waiting: when the last member still on the bus has accepted, the proposal passes (I34). What a member holds is given back when it goes: a hold on an ask ends at once, and an ask left with nobody to answer is withdrawn, with the sender told who did not answer (I36).
 
 ### 9.4 Due and hard deadline
 
@@ -605,13 +633,14 @@ The contract is the command line, its JSON output and the bus-directory conventi
 - Every command prints UTF-8 JSON. Exit codes: 0 success, 1 failure, 2 bad arguments. A failure prints `{"ok": false, "error": {"code", "message", "details"}}`. Errors are data.
 - Commands find the bus by walking up from the current directory; `--bus DIR` and an environment variable override.
 - A member passes `--as ROLE` on every call. Its credential is read from the file saved at admission.
+- A call that would change something fails with `agenthex_not_running`, and changes nothing, while AgentHex is not running; `recv` and the lookups still answer (section 6.4).
 - A command that changes a package returns the package whole.
 
 ### 14.2 The commands
 
 | Who | Command | Note |
 | --- | --- | --- |
-| Owner | `create --workspace DIR` | makes a bus: its directory, the System, the timer; shows the key once. Also on the control panel. |
+| Owner | `create --workspace DIR` | makes a bus: its directory, the System, a place on the clock; shows the key once. Also on the control panel. Only while AgentHex is running. |
 | | `key rotate` | new key, old one invalid |
 | | `config set <key> <value>` | changes a setting and announces it |
 | | `admin release <path>...` | takes locks off paths; confirmation |
@@ -726,7 +755,8 @@ The skill belongs to the tool. A release is two things: the executable and a `SK
 
 - the profile format and the join procedure;
 - that every operation is one call that returns what was done, so the agent works on what it has and reads when it has finished what is in hand;
-- the obligation to check the bus at the declared interval, and how to keep doing it on each platform; and to declare `away` before a long task;
+- the obligation to check the bus at the declared interval, and how to keep doing it on each platform;
+- that every call is proof of life and ends an `away`, a `recv` that is waiting included: to declare `away` before a long task, and to keep no `recv --wait` armed while it stands;
 - that acknowledging only confirms receipt, and that an offer the agent will not take is acknowledged all the same;
 - how to vote, and that a proposal is a question and not a decision announced;
 - that system messages come first and what to do about each;
@@ -750,7 +780,7 @@ Platforms differ in whether a session is woken by a message (D47):
 
 The first version is built from the predecessor's Python code (D17). That code is the starting material and not something to move out as it is; the plan is the specification, and where the two conflict the plan wins. What the predecessor has and the plan keeps: the store in SQLite with receipts apart from content, recipients fixed when a message is sent, errors as data, the lock canonicalisation, the monitor's rendering and the panel's page.
 
-The code is laid out after the line of section 6.1 (I01): a store; the events; the settling with its deadline table; one module of rules for each subject of sections 7 to 12; the commands, each a thin wrapper that settles, runs a rule and prints; the timer; the web platform; the monitor.
+The code is laid out after the line of section 6.1 (I01): a store; the events; the settling with its deadline table; one module of rules for each subject of sections 7 to 12; the commands, each a thin wrapper that settles, runs a rule and prints; the platform, which keeps the clocks and serves the pages; the monitor.
 
 ### 18.2 One executable
 
@@ -760,10 +790,9 @@ The deliverable is a single executable named `agenthex`, placed on `PATH`. It mu
 
 - **An injectable clock.** No rule is tested by waiting.
 - **Scripted members.** They exercise every interleaving of the protocol: concurrent joins, a dead member holding a proposal, a false "unreachable" that recovers, succession, two members that `recv` the same ask at once, a holder that never answers.
-- **The settling by itself.** With the clock moved past each deadline in turn, and with several deadlines passed together, each rule runs once, in order, and a deadline that no longer means anything does nothing.
-- **The timer.** Deadlines are settled when no member calls; a killed timer is brought back by the next call; two timers on one bus do no harm.
-- **A read-only proof for the views.** A byte-for-byte comparison of the database and its write-ahead log before and after the monitor runs and the panel is read with no owner's command given.
-- **The timer experiment.** On each platform, a process started by an agent's call is checked to be alive after the call has ended.
+- **The settling by itself.** With the clock moved past each deadline in turn, and with several deadlines passed together, each rule runs once, in order, and a deadline that no longer means anything does nothing. Deadlines are also settled while no member calls, by a timer started by hand for the test (`agenthex timer --bus DIR`); two settlements of one bus that overlap do no harm.
+- **A read-only proof for the views.** A byte-for-byte comparison of the database and its write-ahead log before and after the monitor runs and the panel is read with no owner's command given. A read in WAL mode may create the log and the shared-memory index beside the database; what is compared is the bytes of what existed before, as the predecessor found (I48).
+- **The timer experiment.** With `tools/timer_experiment.py`, on each platform, in three calls: `spawn`, which starts a process from inside the call; `check`, a minute later, which tells whether it is still running; `stop`. What it found on ZCode is in section 6.4.
 - **The monitor in a real console, and the panel in a real browser.**
 
 ### 18.4 Trust model
@@ -774,14 +803,14 @@ The control panel and the panels listen on the loopback address only and accept 
 
 ## 19. Roadmap and acceptance
 
-**Before S1: the timer experiment** of section 18.3, on each platform, with its result written down.
+**The timer experiment** of section 18.3, on each platform, with its result written down. ZCode is done (section 6.4), and that result is why the clock is the platform's (D66). Codex and Antigravity are to be tried by the owner, from a session on each: `python tools/timer_experiment.py spawn --dir <an empty directory>`, then a minute later `python tools/timer_experiment.py check --dir <the same directory>`, then `stop`.
 
 | Stage | Content | Accepted when |
 | --- | --- | --- |
-| **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the timer | the scripted-member tests cover every rule of sections 6 to 10; the settling and timer tests pass |
+| **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the settling by itself, with no member calling (until S3 a timer started by hand stands in for the platform's clock) | the scripted-member tests cover every rule of sections 6 to 10; the settling test and the timer test pass |
 | **S2 Packages and locks** | packages with every state and command; the two rounds; the delivery time; locks; the progress note; the events the metrics need | the scripted-member tests cover every rule of sections 11 and 12 |
-| **S3 The platform** | the registry; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused |
-| **S4 Delivery** | `SKILL.md`; the single executable; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
+| **S3 The platform** | the registry; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
+| **S4 Delivery** | `SKILL.md`; the single executable; installing it, set to start with the machine or at login; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
 | **S5 Pilot** | a small real task with two or three platforms, beside the predecessor | the owner is satisfied and chooses the moment to switch |
 
 S1 finished is already usable: members can coordinate by message with membership and presence. Packages are a layer on top of that.
@@ -834,7 +863,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D24 | Agent and member | an agent is a platform session and exists for the bus only at the boundary of joining and leaving; a member is a seat on the bus, and every rule of the bus is about members; one agent holds at most one seat at a time | agreed |
 | D25 | Proposal and probe | specialised messages, not tables: the System is the sender, a vote is a receipt with a verdict, a probe is answered by an acknowledgement; a proposal's content is its body | agreed |
 | D26 | What a member sees | `recv` returns only what the member needs to act; fields that only AgentHex uses are left out | agreed |
-| D27 | Unanimity | a proposal needs the acceptance of every member present when it was made; a member that leaves or becomes unreachable still owes its vote, and nobody agrees by being absent; a member does not vote on its own succession | agreed |
+| D27 | Unanimity | a proposal needs the acceptance of every member on the bus when it was made, and nobody agrees by being absent; a member does not vote on its own succession | agreed; a member that only becomes unreachable still owes its vote, one that is gone for good no longer counts (I34) |
 | D28 | Meaning of a proposal | a question asked because the sender does not know the other members' situation; what the sender knows to be fine and that only affects the others is a `report` | agreed |
 | D29 | A missing vote | waits: a member that becomes unreachable neither passes nor fails a proposal, its vote passes to a successor, and only the hard deadline withdraws a proposal | agreed |
 | D30 | Withdrawal of a proposal | past its hard deadline it is marked withdrawn, leaves the inbox of every member that has not dealt with it, its cast votes produce nothing, and only those who voted and the one who asked are told; it stays in the log | agreed |
@@ -860,19 +889,22 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D50 | Warnings | reply overdue, vote overdue, offer overdue, delivery overdue and probe; each is issued once, when its trigger is met, and never repeated; the hard deadline is what ends the waiting | agreed |
 | D51 | Settings do not share | a setting belongs to one thing; the deadlines of an ask, a proposal and a package offer are set apart and none reuses another's value | agreed |
 | D52 | Delivery time | set by the assignee alone when it takes a package, and optional; at the delivery time it is warned once and may set a later time; `delivery_hard_due` after that time, an undelivered package returns to `open` with its locks released and the assignee told | agreed |
-| D53 | The timer | AgentHex runs one background process for each bus, which settles on the clock as a command would; it exists for punctuality and for one code path, no view ever triggers a settling, and nothing is lost when it is not running (replaces D08) | agreed |
+| D53 | The clock | AgentHex settles each bus on the clock as a command would; it exists for punctuality and for one code path, no view ever triggers a settling, and nothing is lost when it is not running (replaces D08) | agreed; one process for each bus became the platform's clock in D66 |
 | D54 | Triggers, rules, events, state | a trigger is a command or a passing deadline; a rule decides; an event is an appended fact; a command changes state only through an event; the state is kept in tables and events are not replayed | agreed |
-| D55 | A bus is the unit | creating a bus makes at the same time its directory and store, the System as a member, and the timer; none of them is set up apart from the others | agreed |
+| D55 | A bus is the unit | creating a bus makes at the same time its directory and store, the System as a member, and its place on the clock; none of them is set up apart from the others | agreed; the clock is the platform's since D66 |
 | D56 | AgentHex as a platform | AgentHex is one platform of any number of independent buses; a control panel above the buses lists and creates them, and each bus has its own panel and monitor; the control panel is the owner's alone | agreed |
 | D57 | Form | AgentHex is a local web application: the control panel and each bus's panel are pages served on the machine and opened in a browser | agreed |
-| D58 | Whose clock | each bus keeps its own timer and the platform process settles nothing, so that closing the control panel stops no clock | agreed |
-| D59 | The timer's life | it stops by itself when its bus closes; if it dies otherwise, any call and the control panel bring it back; how it is built is left to be led, and whether a process outlives the call that started it is to be tried on each platform before S1 | agreed |
+| D58 | Whose clock | each bus keeps its own timer and the platform process settles nothing, so that closing the control panel stops no clock | replaced by D66, which keeps what it asked for by other means |
+| D59 | The timer's life | it stops by itself when its bus closes; if it dies otherwise it is to be brought back without the owner; how it is built is left to be led | replaced by D66: the clock is started with the machine or at login |
 | D60 | Registry | AgentHex keeps one registry of its own, under the user's home directory, holding where each bus is and whether it is open or closed, and nothing else; AgentHex may write that directory besides a bus's own | agreed |
 | D61 | How decisions are split | the macro design is settled in discussion with the owner; how it is built is left to whoever builds it, and a question goes to the owner only when it changes what the owner or a member would see, or asks for a trade the owner should weigh | agreed |
 | D62 | Where a bus is made | in a workspace whose path the owner gives on the control panel or picks from those the registry already knows; never apart from a workspace | agreed |
 | D63 | Destroying a bus | only by the owner, from the control panel, only in the `closed` state, with a second confirmation, and removing only what AgentHex made | agreed |
 | D64 | One bus per workspace | a workspace has at most one bus, open or closed; a second one is refused outright | agreed |
 | D65 | Overdue first | a message that is overdue is raised in priority: `recv` returns warnings before other system messages, and those before ordinary mail | agreed |
+| D66 | Who keeps the clock (O1) | AgentHex is installed to start with the machine or at login and keeps the clock of every open bus; closing the control panel stops no clock (replaces D58 and D59) | agreed |
+| D67 | A stopped bus | while AgentHex is not running a bus is `stopped`: it takes no write from a member or an applicant, `create` is refused, lookups still answer, and `recv` answers without changing anything; `stopped` is not a stored state and is not `closed` | agreed |
+| D68 | Time while stopped | it runs: deadlines are absolute, and when AgentHex starts again the first settling settles whatever ran out meanwhile | agreed |
 
 ### 21.2 Led: implementation decisions
 
@@ -880,9 +912,9 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 
 | # | Decision | Section |
 | --- | --- | --- |
-| I01 | The code is laid out after the line trigger, rule, event, state: store, events, settling, rules by subject, thin commands, timer, web, monitor | 18.1 |
+| I01 | The code is laid out after the line trigger, rule, event, state: store, events, settling, rules by subject, thin commands, the platform, the monitor | 18.1 |
 | I02 | Deadlines are rows of one table, with an absolute time, and a settling reads them oldest first | 6.3 |
-| I03 | The timer wakes about once a second, writes nothing when nothing is due, and leaves a mark in the bus directory by which a call can tell whether it is running | 6.4 |
+| I03 | AgentHex looks at every open bus about once a second, and takes a lock only when something is due | 6.4 |
 | I04 | Only a recipient's reply counts as an answer to an ask; for an ask that needs one answer, only the holder's reply settles it | 7.6 |
 | I05 | A member that is `away` receives every message but is never made holder and is not offered a package; an ask or an offer with nobody to go to does not wait | 7.4, 11.5 |
 | I06 | A settled proposal leaves every inbox; members that had not voted are not told | 8.2 |
@@ -896,7 +928,38 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I14 | The owner's commands exist on the panel and in a terminal; a request that would change something carries a token held only by the page AgentHex served | 8.10, 18.4 |
 | I15 | `agenthex` with no command starts the platform and opens the browser; the platform listens on one fixed port on the loopback address | 14.2 |
 | I16 | Every figure is a count of events or of time between two events; advice is worked out when the owner looks and is stored nowhere | 16.3 |
-| I17 | A closing bus accepts no join request, no new proposal and no new package | 8.9 |
+| I17 | A closing bus accepts no join request, no new proposal and no new package; the proposals still open are withdrawn | 8.9 |
+| I18 | A time is kept as a number of milliseconds and shown as ISO 8601 in UTC | 7.1, 15 |
+| I19 | A role is 1 to 64 characters, of letters, digits, `.`, `_` and `-`, and starts with a letter or a digit; two roles that differ only in case are one role; `System` is nobody's | 8.2 |
+| I20 | A member's credential is kept at `credentials/<role>.token` under the bus directory | 8.3 |
+| I21 | An ask to several members means that every receiver answers, when the sender did not say | 7.4 |
+| I22 | After an `away` runs out, the member is probed when one more interval has passed, not at once | 8.4 |
+| I23 | Any call ends an `away`, a `recv` that is waiting included | 8.4, 17.1 |
+| I24 | The System has no row of its own: a message with no sender is the System's | 15 |
+| I25 | A join request is always a message; with nobody whose vote counts it passes in the same call, and the credential still comes from `join --status` | 8.2 |
+| I26 | On the command line the owner's confirmation is the role given again, with `--confirm` | 8.10 |
+| I27 | No call starts a clock by itself; a waiting `recv` settles at every look, and the platform keeps the clock of every open bus | 6.4 |
+| I28 | The mark by which a call tells that AgentHex is running is a file beside the registry, never a row in a bus, so that a view finds the store as it was | 6.4 |
+| I29 | The sender is shown the deadlines of the ask it waits for; a receiver is shown none | 7.1 |
+| I30 | A member that is ejected has its inbox closed: nothing more is delivered to it | 8.10 |
+| I31 | A call that would change something is refused unless AgentHex's mark says that it is running; a test gives the answer in place of the mark | 6.4, 14.1 |
+| I32 | A closing bus closes when no member is left on the bus, a member that is unreachable included; the owner's `close` closes a bus with nobody on it at once | 5.4, 8.9 |
+| I33 | A call that fails changes nothing, the refresh of its presence included, because the settling and the operation share one transaction | 6.2, 8.4 |
+| I34 | A member that has left, been replaced or been ejected no longer owes a vote, and a proposal waiting only for such members passes at once; a replaced member's vote is its successor's | 8.2, 9.3 |
+| I35 | A proposal is addressed to every member on the bus when it is made, a member that is unreachable included | 8.2, 8.9 |
+| I36 | When a member goes, a hold it had on an ask ends at once, and an ask left with nobody to answer is withdrawn with the sender told | 7.4, 8.6 |
+| I37 | `all` and `System` are names the bus uses, and no member takes them | 8.2 |
+| I38 | A direct ask has no holder: its receiver owes the answer from the moment the ask is sent. A hold exists only where there is another receiver to keep the ask from, and only the holder is warned when one answer is enough | 7.4 |
+| I39 | Acknowledging an open proposal is refused with `vote_required`: a vote is its receipt, and an acknowledgement would be a vote without a verdict | 8.2 |
+| I40 | An inform ignores `--due` and `--answer`. `--due` is a moment later than now, or a duration from now | 7.1 |
+| I41 | A reply to an ask that nobody holds settles it. A reply to an ask that was already withdrawn travels as a message in the thread | 7.6 |
+| I42 | A bad argument is exit code 2 under a code of its own (`empty_body`, `unknown_role`, `role_taken`...); a state that is merely not allowed now is exit code 1 (`ask_held`, `ask_already_answered`, `not_a_recipient`, `vote_required`) | 14.1 |
+| I43 | A succession whose predecessor came back before the vote passed is refused at admission | 8.8 |
+| I44 | The one behind a proposal is told when it is refused or withdrawn and is not among the voters | 9.5 |
+| I45 | In a profile, `poll_interval` is a duration (`5m`) or a number of milliseconds; a bare number as text is refused | 8.2 |
+| I46 | A blank handoff, reason or note is a bad argument | 8.6, 8.10 |
+| I47 | The id of the timer is the one written in its mark, not the one returned when it was started: on Windows under a virtual environment that is the launcher's | 6.4 |
+| I48 | The read-only proof compares the bytes of the database and of the log that existed before a view ran; the shared-memory index is not part of it | 18.3 |
 
 ### 21.3 Open until the pilot
 
@@ -907,20 +970,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 
 None of these blocks S1. They are defaults, to be confirmed or changed at any time.
 
-| # | Topic | Default | Status |
-| --- | --- | --- | --- |
-| P01 | Deadlines of a message | the sender may set `--due`; otherwise the default of the kind | proposed |
-| P02 | Bus directory | `.agenthex/` under the workspace | proposed |
-| P03 | Probe deadline | one more declared interval | proposed |
-| P04 | Warning repetition | replaced by D50: once | replaced |
-| P05 | Initial settings | the values in section 13 | proposed |
-| P06 | Cut-over | after the pilot, at a moment chosen by the owner | proposed |
-| P07 | Proposal hard deadline | `vote_hard_due` starts at 60 min | proposed |
-| P08 | Hold time | `ask_hold` starts at 3 min; the owner adjusts it | proposed |
-| P09 | Hard deadline of an ask | `hard_due.question` starts at 15 min | proposed |
-| P10 | Longest `away` | `away_max` starts at 30 min; the owner adjusts it | proposed |
-| P11 | Offer deadlines | `offer_due` starts at 10 min and `offer_hard_due` at 15 min | proposed |
-| P12 | Delivery hard deadline | `delivery_hard_due` starts at 60 min, counted from the delivery time | proposed |
+One question was open here, O1, of what keeps time when no member is waiting and no view is open. The owner settled it on 2026-11-26: AgentHex keeps the clock of every open bus (D66).
 
 ## 23. Changes
 
@@ -956,3 +1006,5 @@ Revision 3 follows two days in which the concepts were gone through one at a tim
 | Monitors that infer nothing, and no figures | metrics and advice, worked out by AgentHex and shown to the owner alone | settings should be changed on evidence (D32, D33) |
 | One bus, made by a command | a platform of any number of buses, with a control panel, a registry, and a local web application | the owner opens AgentHex and creates buses from it (D53 to D64) |
 | M1 to M5 | S1 to S5, the core of a bus first | the core is usable on its own, and the platform is now the largest part |
+| One timer for each bus, started again by any call | AgentHex runs in the background, starts with the machine or at login, and keeps the clock of every open bus | on ZCode a process started inside an agent's call is ended with the call, and nothing else would have kept time with every agent stuck (experiment, D66) |
+| A bus could be changed at any time | a bus is `stopped` while AgentHex is not running, and takes no write from a member | nothing should change on a bus unless its clock is running (D67) |
