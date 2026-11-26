@@ -1,0 +1,492 @@
+"""The platform: what runs in the background, and what the owner sees in a browser.
+
+Two things live here (plan sections 5.1 and 6.4, D66, D67):
+
+- **The clock.** AgentHex looks at every open bus about once a second and settles
+  whatever is due. It is the same settling a command runs. While it is not running
+  a bus is `stopped`: a command that would change something is refused, by the mark
+  the platform leaves beside the registry.
+- **The pages.** A small HTTP server on the loopback address serves the control
+  panel and the panel of one bus, and answers them with JSON. It is the only place
+  from which the owner's commands are given across buses.
+
+It is a local program and not a network service: it listens on the loopback address
+only, accepts no `Host` header but its own, and changes nothing on a POST that does
+not carry the token it gave its own page.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from agenthex import __version__, busdir, clock as clockmod, identity, registry, settling, store as storemod
+from agenthex import rules  # noqa: F401 - importing registers every deadline rule
+from agenthex.clock import Clock, SystemClock
+from agenthex.errors import HexError
+from agenthex.store import CLOSED, Store
+
+DEFAULT_PORT = 7364
+HOST = "127.0.0.1"
+INTERVAL_S = 1.0
+# A beat older than this means the process that wrote it is gone, whatever its id.
+STALE_S = 5.0
+TOKEN_HEADER = "X-AgentHex-Token"
+# A test or a script that has no page to read the token from may set it beforehand.
+ENV_TOKEN = "AGENTHEX_TOKEN"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+
+
+# ---- the mark
+
+
+def is_running(*, at_s: float | None = None) -> bool:
+    """Whether the platform is running, by its mark. Sound, and not more: two
+    platforms cannot share a port, so there is never a second one to mistake."""
+    try:
+        mark = json.loads(registry.mark_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    beat = float(mark.get("beat", 0))
+    if (at_s if at_s is not None else time.time()) - beat > STALE_S:
+        return False
+    from agenthex import process
+
+    return process.is_alive(int(mark.get("pid", -1)))
+
+
+def write_mark(port: int | None = None) -> None:
+    path = registry.mark_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps({"pid": os.getpid(), "beat": time.time(), "port": port, "version": __version__}),
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
+
+
+def read_mark() -> dict[str, Any] | None:
+    try:
+        return json.loads(registry.mark_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def clear_mark() -> None:
+    try:
+        registry.mark_path().unlink()
+    except OSError:
+        pass
+
+
+# ---- the clock
+
+
+class Keeper:
+    """Settles every open bus on the clock."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self.clock = clock or SystemClock()
+        self.settled = 0
+
+    def tick(self) -> int:
+        """One look at every bus. Returns how many deadlines were settled."""
+        settling.load_rules()
+        ran = 0
+        for entry in registry.refresh():
+            if entry.get("state") == CLOSED:
+                continue
+            try:
+                store = Store.open(entry["bus_dir"], clock=self.clock)
+            except (HexError, sqlite3.Error):
+                continue
+            try:
+                ran += settling.settle_due(store, store.now)
+            except sqlite3.Error:
+                # Another process holds the store for the moment; the next beat looks again.
+                pass
+            finally:
+                store.close()
+        self.settled += ran
+        return ran
+
+    def loop(self, *, should_stop: threading.Event | None = None, port: int | None = None) -> None:
+        """Beat until told to stop. The mark is written every beat, so that a command
+        can tell that the platform is alive."""
+        while should_stop is None or not should_stop.is_set():
+            write_mark(port)
+            try:
+                self.tick()
+            except Exception:
+                # A keeper that dies takes the clocks of every bus with it. What went
+                # wrong is written to its standard error, and it beats on.
+                import traceback
+
+                traceback.print_exc()
+            if should_stop is None:
+                time.sleep(INTERVAL_S)
+            else:
+                should_stop.wait(INTERVAL_S)
+        clear_mark()
+
+
+# ---- what a bus is, for the control panel
+
+
+def _bus_view(entry: dict[str, Any]) -> dict[str, Any]:
+    return {**entry, **registry.members_on(entry.get("bus_dir", ""))}
+
+
+def _bus_dir_of(workspace: str) -> Path:
+    entry = registry.find(workspace)
+    if entry is None:
+        raise HexError("unknown_bus", f"The registry holds no bus for {workspace}", {"workspace": workspace})
+    bus_dir = Path(entry.get("bus_dir", ""))
+    if not (bus_dir / storemod.DB_FILE).exists():
+        raise HexError("bus_not_found", f"There is no bus at {bus_dir}")
+    return bus_dir
+
+
+OWNER_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "config": (("set",),),
+    "close": ((),),
+    "key": (("rotate",),),
+    "admin": (("eject",), ("release",)),
+}
+
+
+def _check_owner_command(args: list[str]) -> None:
+    """Only the owner's commands, and only the forms of them that exist."""
+    if not args or args[0] not in OWNER_COMMANDS:
+        raise HexError("not_owner_command", "That is not one of the owner's commands.", {"args": args})
+    forms = OWNER_COMMANDS[args[0]]
+    if not any(tuple(args[1 : 1 + len(form)]) == form for form in forms):
+        wanted = "; ".join(f"`{args[0]} {' '.join(form)}`".rstrip() for form in forms)
+        raise HexError("not_owner_command", f"Given here only as {wanted}", {"args": args})
+
+
+def run_owner_command(bus_dir: Path, args: list[str]) -> dict[str, Any]:
+    """Run one of the owner's commands on a bus, as the command line would."""
+    from agenthex import cli
+
+    _check_owner_command(args)
+    out = io.StringIO()
+    code = cli.run([*args, "--bus", str(bus_dir)], out=out, agenthex_running=True)
+    lines = out.getvalue().strip().splitlines()
+    payload = json.loads(lines[-1]) if lines else {"ok": False, "error": {"code": "no_output", "message": ""}}
+    if code != 0 or not payload.get("ok"):
+        raise HexError(
+            str((payload.get("error") or {}).get("code", "command_failed")),
+            str((payload.get("error") or {}).get("message", "the command failed")),
+            (payload.get("error") or {}).get("details"),
+        )
+    return payload
+
+
+def destroy(workspace: str, *, confirm: bool) -> dict[str, Any]:
+    """Remove a closed bus for good (D63). Only what AgentHex made goes."""
+    if not confirm:
+        raise HexError("confirmation_required", "Destroying a bus needs the second confirmation.")
+    bus_dir = _bus_dir_of(workspace)
+    store = Store.open(bus_dir)
+    try:
+        state = store.bus_state()
+    finally:
+        store.close()
+    if state != CLOSED:
+        raise HexError("bus_not_closed", f"Only a closed bus can be destroyed; this one is {state}.", {"state": state})
+    shutil.rmtree(bus_dir)
+    registry.remove(workspace)
+    return {"destroyed": str(bus_dir), "workspace": workspace}
+
+
+def make_bus(workspace: str) -> dict[str, Any]:
+    bus_dir, key = busdir.create(Path(workspace))
+    entry = registry.upsert(str(Path(workspace).resolve()), bus_dir)
+    return {"bus": _bus_view(entry), "key": key, "shown_once": True}
+
+
+# ---- the pages
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AgentHex"
+    platform: "Platform"
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the name is the library's
+        pass  # A program that runs for days does not log every request.
+
+    # -- plumbing
+
+    @property
+    def _port(self) -> int:
+        return self.server.server_address[1]
+
+    def _accepted_host(self) -> bool:
+        """Only the platform's own name for itself. A page on another site that
+        pointed its own name at the loopback address could not read the buses."""
+        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+        return host in (HOST, "localhost")
+
+    def _reply(self, payload: dict[str, Any], status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _fail(self, error: HexError, status: int = 400) -> None:
+        payload: dict[str, Any] = {"code": error.code, "message": error.message}
+        if error.details is not None:
+            payload["details"] = error.details
+        self._reply({"ok": False, "error": payload}, status)
+
+    def _body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 64 * 1024:
+            raise HexError("body_too_large", "The request is larger than anything the pages send.")
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HexError("bad_json", f"The body is not JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HexError("bad_json", "The body must be a JSON object.")
+        return body
+
+    def _file(self, name: str) -> None:
+        path = WEB_DIR / name
+        if not path.is_file() or path.parent != WEB_DIR:
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.end_headers()
+            return
+        data = path.read_bytes()
+        if name == "index.html":
+            data = data.replace(b"__AGENTHEX_TOKEN__", self.platform.token.encode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", MIME.get(path.suffix, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # -- requests
+
+    def do_GET(self) -> None:  # noqa: N802 - the name is the library's
+        if not self._accepted_host():
+            self._reply({"ok": False, "error": {"code": "bad_host", "message": "This address serves its own pages only."}}, 403)
+            return
+        url = urlparse(self.path)
+        try:
+            if url.path == "/api/buses":
+                self._reply(self.platform.buses())
+            elif url.path == "/api/bus/status":
+                self._reply(self.platform.bus_status(_param(url, "w")))
+            elif url.path == "/api/bus/log":
+                query = parse_qs(url.query)
+                self._reply(
+                    self.platform.bus_log(
+                        _param(url, "w"),
+                        after=_int_param(query, "after"),
+                        limit=_int_param(query, "limit"),
+                        tag=(query.get("tag") or [None])[0],
+                    )
+                )
+            elif url.path.startswith("/api/"):
+                raise HexError("not_found", f"There is nothing at {url.path}")
+            else:
+                name = "index.html" if url.path in ("", "/") else url.path.lstrip("/")
+                self._file(unquote(name))
+        except HexError as exc:
+            self._fail(exc, 404 if exc.code in ("unknown_bus", "bus_not_found", "not_found") else 400)
+        except sqlite3.Error as exc:
+            self._fail(HexError("storage_error", str(exc)), 500)
+
+    def do_POST(self) -> None:  # noqa: N802 - the name is the library's
+        if not self._accepted_host():
+            self._reply({"ok": False, "error": {"code": "bad_host", "message": "This address serves its own pages only."}}, 403)
+            return
+        if self.headers.get(TOKEN_HEADER) != self.platform.token:
+            self._reply({"ok": False, "error": {"code": "bad_token", "message": "Only the platform's own page may change anything."}}, 403)
+            return
+        url = urlparse(self.path)
+        try:
+            body = self._body()
+            if url.path == "/api/buses":
+                self._reply(self.platform.make_bus(str(body.get("workspace") or "")))
+            elif url.path == "/api/buses/destroy":
+                self._reply({"ok": True, **self.platform.destroy(str(body.get("workspace") or ""), confirm=body.get("confirm") is True)})
+            elif url.path == "/api/bus/command":
+                args = body.get("args")
+                if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                    raise HexError("bad_arguments", "`args` is a list of strings: the command and what it is given.")
+                self._reply(self.platform.command(str(body.get("w") or ""), [str(a) for a in args]))
+            else:
+                raise HexError("not_found", f"There is nothing at {url.path}")
+        except HexError as exc:
+            self._fail(exc, 404 if exc.code in ("unknown_bus", "bus_not_found", "not_found") else 400)
+        except sqlite3.Error as exc:
+            self._fail(HexError("storage_error", str(exc)), 500)
+
+
+def _param(url: Any, name: str) -> str:
+    values = parse_qs(url.query).get(name)
+    if not values:
+        raise HexError("missing_parameter", f"The request is missing `{name}`.")
+    return values[0]
+
+
+def _int_param(query: dict[str, list[str]], name: str) -> int | None:
+    values = query.get(name)
+    if not values:
+        return None
+    try:
+        return int(values[0])
+    except ValueError as exc:
+        raise HexError("bad_parameter", f"`{name}` must be a whole number.") from exc
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows a reusable address lets a second server share the port. One platform.
+    allow_reuse_address = False
+
+
+class Platform:
+    """What the server answers from: the registry, the buses, and the owner's commands."""
+
+    def __init__(self, *, clock: Clock | None = None, token: str | None = None) -> None:
+        self.clock = clock or SystemClock()
+        self.token = token or secrets.token_hex(16)
+
+    def buses(self) -> dict[str, Any]:
+        mark = read_mark() or {}
+        return {
+            "ok": True,
+            "platform": {
+                "running": is_running(),
+                "pid": os.getpid(),
+                "beat": mark.get("beat"),
+                "version": __version__,
+            },
+            "buses": [_bus_view(entry) for entry in registry.refresh()],
+        }
+
+    def _read(self, workspace: str) -> Store:
+        return Store.open(_bus_dir_of(workspace), clock=self.clock, readonly=True)
+
+    def bus_status(self, workspace: str) -> dict[str, Any]:
+        from agenthex import settings as settingsmod
+        from agenthex.rules import owner, status
+
+        store = self._read(workspace)
+        try:
+            from agenthex.rules import packages
+
+            return {
+                "ok": True,
+                **status.status(store, store.now),
+                "packages": packages.views(store, store.now),
+                "settings": settingsmod.describe(settingsmod.load(store)),
+            }
+        finally:
+            store.close()
+
+    def bus_log(self, workspace: str, *, after: int | None, limit: int | None, tag: str | None) -> dict[str, Any]:
+        from agenthex.rules import owner
+
+        store = self._read(workspace)
+        try:
+            return {"ok": True, **owner.log(store, store.now, tag=tag, after=after, limit=limit)}
+        finally:
+            store.close()
+
+    def command(self, workspace: str, args: list[str]) -> dict[str, Any]:
+        return {"ok": True, **run_owner_command(_bus_dir_of(workspace), args)}
+
+    def make_bus(self, workspace: str) -> dict[str, Any]:
+        if not workspace.strip():
+            raise HexError("no_workspace", "Give the path of the workspace to make the bus in.")
+        return {"ok": True, **make_bus(workspace.strip())}
+
+    def destroy(self, workspace: str, *, confirm: bool) -> dict[str, Any]:
+        return destroy(workspace, confirm=confirm)
+
+
+def serve(
+    *,
+    port: int = DEFAULT_PORT,
+    open_browser: bool = True,
+    clock: Clock | None = None,
+    token: str | None = None,
+) -> int:
+    """Run the platform until it is stopped: the clock in one thread, the pages in another.
+
+    Returns the exit code. A second platform cannot share the port, and says so.
+    """
+    settling.load_rules()
+    platform = Platform(clock=clock, token=token or os.environ.get(ENV_TOKEN) or None)
+    try:
+        server = Server((HOST, port), Handler)
+    except OSError:
+        import sys
+
+        message = (
+            f"AgentHex is already running, or something else holds port {port}. "
+            "Open the control panel of the platform that is running, or give another port with --port."
+        )
+        print(
+            json.dumps({"ok": False, "error": {"code": "port_taken", "message": message, "details": {"port": port}}}),
+            file=sys.stderr,
+        )
+        return 1
+    server.platform = platform  # type: ignore[attr-defined]
+    Handler.platform = platform  # type: ignore[assignment]
+    keeper = Keeper(clock or SystemClock())
+    stop = threading.Event()
+    thread = threading.Thread(target=keeper.loop, kwargs={"should_stop": stop, "port": port}, name="agenthex-clock", daemon=True)
+    thread.start()
+    address = f"http://{HOST}:{port}/"
+    if open_browser:
+        webbrowser.open(address)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        server.server_close()
+        clear_mark()
+    return 0
+
+
+def main_serve(argv: list[str] | None = None) -> int:
+    """`agenthex serve`, and `agenthex` with no command: start the platform."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="agenthex serve", description="Run the platform: the clock of every bus, and its pages.")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--no-open", action="store_true", help="do not open the browser")
+    args = parser.parse_args(argv)
+    return serve(port=args.port, open_browser=not args.no_open)

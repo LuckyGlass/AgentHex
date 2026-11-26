@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agenthex"
+version = "0.1.0"
+description = "A local platform that AI agents join: buses, membership, work packages and locks."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+agenthex = "agenthex.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agenthex"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Tests that start a real process and wait for it are slow, but they are run with the
+# others: they are the only proof that the timer works. `-m "not process"` skips them.
+markers = ["process: starts a real timer process and waits for it"]

@@ -1,0 +1,157 @@
+"""The registry: where AgentHex keeps the places of the buses (plan section 5.3).
+
+It is AgentHex's own, in a directory of its own under the user's home directory, and
+it holds places and nothing else. Everything a bus contains stays in the bus's own
+directory, so that deleting that directory deletes the bus.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from agenthex import clock as clockmod
+from agenthex import store as storemod
+from agenthex.errors import HexError
+
+# A test points this at a directory of its own, so that it never touches the owner's.
+ENV_HOME = "AGENTHEX_HOME"
+REGISTRY_FILE = "registry.json"
+# The platform's mark: its process id and the moment of its last beat.
+MARK_FILE = "platform.json"
+
+
+def home() -> Path:
+    """AgentHex's own directory."""
+    told = os.environ.get(ENV_HOME)
+    return Path(told) if told else Path.home() / ".agenthex"
+
+
+def registry_path() -> Path:
+    return home() / REGISTRY_FILE
+
+
+def mark_path() -> Path:
+    return home() / MARK_FILE
+
+
+def load() -> dict[str, Any]:
+    """What the registry holds. A registry that cannot be read is an empty one."""
+    try:
+        data = json.loads(registry_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"buses": []}
+    if not isinstance(data, dict) or not isinstance(data.get("buses"), list):
+        return {"buses": []}
+    return {"buses": [e for e in data["buses"] if isinstance(e, dict) and "workspace" in e]}
+
+
+def save(registry: dict[str, Any]) -> None:
+    path = registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def find(workspace: str | Path) -> dict[str, Any] | None:
+    for entry in load()["buses"]:
+        if _same(entry["workspace"], str(workspace)):
+            return entry
+    return None
+
+
+def upsert(workspace: str | Path, bus_dir: str | Path, state: str | None = None) -> dict[str, Any]:
+    """Put a bus in the registry, or move what is recorded of it."""
+    registry = load()
+    now = clockmod.SystemClock().now()
+    for entry in registry["buses"]:
+        if _same(entry["workspace"], str(workspace)):
+            entry["bus_dir"] = str(bus_dir)
+            if state is not None:
+                entry["state"] = state
+            save(registry)
+            return entry
+    entry = {
+        "workspace": str(workspace),
+        "bus_dir": str(bus_dir),
+        "state": state or storemod.OPEN,
+        "added_at": clockmod.iso(now),
+    }
+    registry["buses"].append(entry)
+    save(registry)
+    return entry
+
+
+def remove(workspace: str | Path) -> bool:
+    registry = load()
+    kept = [e for e in registry["buses"] if not _same(e["workspace"], str(workspace))]
+    if len(kept) == len(registry["buses"]):
+        return False
+    registry["buses"] = kept
+    save(registry)
+    return True
+
+
+def read_state(bus_dir: str | Path) -> str | None:
+    """The state of the bus in that directory, read and nothing more. None when there is none."""
+    try:
+        store = storemod.Store.open(bus_dir, readonly=True)
+    except (HexError, OSError):
+        return None
+    try:
+        return store.bus_state()
+    except Exception:
+        return None
+    finally:
+        store.close()
+
+
+def refresh() -> list[dict[str, Any]]:
+    """Bring what the registry says of each bus up to date.
+
+    A bus whose directory is gone is forgotten: the registry holds places, and that
+    place holds nothing. Reads only, apart from the registry itself.
+    """
+    registry = load()
+    changed = False
+    kept: list[dict[str, Any]] = []
+    for entry in registry["buses"]:
+        state = read_state(entry.get("bus_dir", ""))
+        if state is None:
+            changed = True
+            continue
+        if entry.get("state") != state:
+            entry["state"] = state
+            changed = True
+        kept.append(entry)
+    if changed:
+        registry["buses"] = kept
+        save(registry)
+    return kept
+
+
+def members_on(bus_dir: str | Path) -> dict[str, int]:
+    """How many members are on the bus, for the control panel's table."""
+    empty = {"members": 0, "present": 0, "unreachable": 0}
+    try:
+        store = storemod.Store.open(bus_dir, readonly=True)
+    except (HexError, OSError):
+        return empty
+    try:
+        live = store.live_members()
+        return {
+            "members": len(live),
+            "present": sum(1 for m in live if m["state"] == storemod.PRESENT),
+            "unreachable": sum(1 for m in live if m["state"] == storemod.UNREACHABLE),
+        }
+    except Exception:
+        return empty
+    finally:
+        store.close()
