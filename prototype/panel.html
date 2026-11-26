@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>AgentHex · owner panel (prototype)</title>
+<style>
+  :root {
+    --bg: #0d1015;
+    --bg2: #131821;
+    --card: #141a23;
+    --card2: #19202b;
+    --line: #242c38;
+    --line2: #2e3847;
+    --text: #e7ebf2;
+    --muted: #8b95a7;
+    --dim: #5d6779;
+    --accent: #6ea8fe;
+    --ok: #35d399;
+    --warn: #f5b544;
+    --bad: #f87171;
+    --join: #b18cff;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", monospace;
+    --sans: "Segoe UI", system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+    --r: 13px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 12% -10%, rgba(110,168,254,.10), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(177,140,255,.07), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font: 14px/1.55 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    padding-bottom: 60px;
+  }
+  .mono { font-family: var(--mono); }
+  a { color: var(--accent); text-decoration: none; }
+
+  /* ---------- top bar ---------- */
+  .top {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 12px 22px;
+    background: rgba(13,16,21,.82);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand b { font-size: 16px; letter-spacing: .3px; }
+  .buspath { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  .clock { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; border: 1px solid var(--line2); color: var(--muted);
+    background: var(--card2);
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .pill.ro { border-color: #2b3a48; color: #8fb7d9; }
+
+  /* ---------- summary ---------- */
+  .summary {
+    display: flex; gap: 10px; flex-wrap: wrap;
+    padding: 16px 22px 4px;
+  }
+  .stat {
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 118px; padding: 10px 14px;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+  }
+  .stat .k { font-size: 11.5px; color: var(--muted); }
+  .stat .v { font-size: 19px; font-weight: 600; font-family: var(--mono); }
+  .stat.alert { border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.06); }
+  .stat .v small { font-size: 11.5px; font-weight: 400; color: var(--muted); }
+
+  /* ---------- layout ---------- */
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 396px;
+    gap: 18px;
+    padding: 18px 22px;
+    align-items: start;
+  }
+  .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  @media (max-width: 1080px) { main { grid-template-columns: minmax(0, 1fr); } }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--r); overflow: hidden;
+  }
+  .card > h2 {
+    margin: 0; padding: 12px 16px;
+    font-size: 12.5px; font-weight: 600; letter-spacing: .6px;
+    color: var(--muted); text-transform: uppercase;
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .card > h2 .count {
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+    padding: 1px 7px; border: 1px solid var(--line2); border-radius: 999px;
+  }
+  .card > h2 .hint { margin-left: auto; font-size: 11px; color: var(--dim); text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .pad { padding: 12px 16px; }
+
+  /* ---------- attention ---------- */
+  .attn-row {
+    display: flex; gap: 12px; padding: 11px 16px; align-items: flex-start;
+    border-bottom: 1px solid var(--line);
+  }
+  .attn-row:last-child { border-bottom: 0; }
+  .attn-ico {
+    width: 22px; height: 22px; flex: 0 0 22px; margin-top: 2px;
+    display: grid; place-items: center; border-radius: 7px;
+    background: rgba(248,113,113,.12); color: var(--bad); font-size: 12px;
+  }
+  .attn-ico.warn { background: rgba(245,181,68,.12); color: var(--warn); }
+  .attn-ico.info { background: rgba(110,168,254,.12); color: var(--accent); }
+  .attn-body { min-width: 0; }
+  .attn-body b { font-weight: 600; }
+  .attn-body .sub { color: var(--muted); font-size: 12.5px; }
+  .attn-body .sub .mono { color: var(--text); }
+
+  /* ---------- roster ---------- */
+  .member {
+    display: grid;
+    grid-template-columns: 180px 92px minmax(140px, 1fr) minmax(0, 1.15fr) auto;
+    gap: 14px; align-items: center;
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+  }
+  .member:last-child { border-bottom: 0; }
+  @media (max-width: 760px) {
+    .member { grid-template-columns: 1fr 1fr; }
+    .member .ck { display: none; }
+  }
+  .who .role { font-family: var(--mono); font-size: 13.5px; }
+  .who .plat { color: var(--muted); font-size: 11.5px; }
+  .state { justify-self: start; }
+  .state .pill { padding: 2px 9px; font-size: 11.5px; gap: 6px; }
+  .st-present { color: var(--ok); border-color: rgba(53,211,153,.3); background: rgba(53,211,153,.08); }
+  .st-present .dot { background: var(--ok); }
+  .st-quiet { color: var(--warn); border-color: rgba(245,181,68,.3); background: rgba(245,181,68,.08); }
+  .st-quiet .dot { background: var(--warn); }
+  .st-unreachable { color: var(--bad); border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.09); }
+  .st-unreachable .dot { background: var(--bad); }
+  .st-joining { color: var(--join); border-color: rgba(177,140,255,.35); background: rgba(177,140,255,.09); }
+  .st-joining .dot { background: var(--join); }
+  .met { min-width: 0; }
+  .met .bar {
+    position: relative; height: 6px; border-radius: 3px;
+    background: #232b37; overflow: hidden;
+  }
+  .met .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--ok); }
+  .met .bar i.warn { background: var(--warn); }
+  .met .bar i.bad { background: var(--bad); }
+  .met .bar u { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--line2); }
+  .met .lbl { margin-top: 5px; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+  .ck {
+    font-size: 12.5px; color: var(--muted); overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+  .ck b { color: var(--text); font-weight: 500; }
+  .badges { display: flex; gap: 6px; justify-self: end; }
+  .badge {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    border: 1px solid var(--line2); border-radius: 7px; padding: 2px 7px; white-space: nowrap;
+  }
+  .badge.bad { color: var(--bad); border-color: rgba(248,113,113,.3); }
+
+  /* ---------- message flow ---------- */
+  table.flow { width: 100%; border-collapse: collapse; }
+  table.flow th {
+    text-align: left; font-size: 11px; letter-spacing: .5px; font-weight: 500;
+    color: var(--dim); text-transform: uppercase;
+    padding: 8px 10px; border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  table.flow td {
+    padding: 9px 10px; border-bottom: 1px solid var(--line);
+    vertical-align: top; font-size: 13px;
+  }
+  table.flow tr:last-child td { border-bottom: 0; }
+  table.flow tbody tr { cursor: pointer; }
+  table.flow tbody tr:hover { background: rgba(110,168,254,.05); }
+  td.t { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .kind { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+  .kind .kc { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; }
+  .fromto { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  .fromto .arrow { color: var(--dim); margin: 0 3px; }
+  .subj { min-width: 220px; }
+  .subj .s { color: var(--text); }
+  .subj .wp { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: 6px; }
+  .due { color: var(--bad); font-family: var(--mono); font-size: 11px; }
+  .rc { display: flex; gap: 5px; }
+  .rc span {
+    width: 9px; height: 9px; border-radius: 50%;
+    border: 1.5px solid var(--dim); display: inline-block;
+  }
+  .rc span.ok { border-color: var(--ok); background: var(--ok); }
+  .rc span.miss { border-color: var(--bad); background: transparent; }
+  .sys { opacity: .92; }
+  .sys .subj .s { color: #b9a6ff; }
+
+  /* ---------- timeline ---------- */
+  #tl-wrap { padding: 8px 16px 14px; }
+  svg.tl { width: 100%; height: auto; display: block; }
+  svg.tl text { font-family: var(--mono); font-size: 10.5px; fill: var(--dim); }
+  svg.tl .lane { stroke: var(--line); stroke-width: 1; }
+  svg.tl .lane-label { fill: var(--muted); font-size: 11px; }
+  svg.tl .link { fill: none; stroke: #3b4a5f; stroke-width: 1.2; opacity: .75; }
+  svg.tl circle.dot { cursor: default; }
+
+  /* ---------- side cards ---------- */
+  .handoff-alert { border-color: rgba(248,113,113,.3); }
+  .handoff-alert > h2 { color: #f0a2a2; border-bottom-color: rgba(248,113,113,.22); }
+  .kv { display: grid; grid-template-columns: 92px minmax(0,1fr); gap: 4px 10px; padding: 12px 16px; font-size: 13px; }
+  .kv dt { color: var(--muted); font-size: 12px; }
+  .kv dd { margin: 0; min-width: 0; }
+  .mini-list { list-style: none; margin: 0; padding: 0 16px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .mini-list li { display: flex; gap: 9px; align-items: flex-start; font-size: 12.5px; }
+  .mini-list .m { font-family: var(--mono); font-size: 11.5px; color: var(--dim); flex: 0 0 auto; }
+  .mini-list .x { min-width: 0; }
+  .mini-list .x b { font-weight: 500; }
+  .mini-list .x small { display: block; color: var(--muted); }
+  .lockn { display: grid; grid-template-columns: 12px minmax(0,1fr); gap: 9px; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .lockn:last-child { border-bottom: 0; }
+  .lockn .bar { width: 3px; border-radius: 2px; background: var(--line2); }
+  .lockn.gone .bar { background: var(--bad); }
+  .lockn .p { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .lockn .pur { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .lockn .meta { color: var(--dim); font-size: 11.5px; margin-top: 3px; font-family: var(--mono); }
+  .voter { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 12.5px; }
+  .vote-mark { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; border: 1.5px solid var(--line2); color: var(--dim); flex: 0 0 16px; }
+  .vote-mark.yes { border-color: var(--ok); color: var(--ok); }
+  .vote-mark.wait { border-color: var(--warn); color: var(--warn); }
+  .vote-mark.rej { border-color: var(--bad); color: var(--bad); }
+  .vote-mark.absent { border-style: dashed; }
+  .event { display: flex; gap: 10px; padding: 8px 16px; font-size: 12.5px; border-bottom: 1px solid var(--line); }
+  .event:last-child { border-bottom: 0; }
+  .event .t { font-family: var(--mono); font-size: 11.5px; color: var(--dim); flex: 0 0 46px; }
+  .event .e { color: var(--muted); min-width: 0; }
+  .event .e b { color: var(--text); font-weight: 500; }
+  .event .e .rl { font-family: var(--mono); color: var(--text); }
+
+  .empty { padding: 18px 16px; color: var(--dim); font-size: 12.5px; }
+
+  /* ---------- filters ---------- */
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px 6px; }
+  .filters select, .filters input {
+    background: var(--card2); color: var(--text);
+    border: 1px solid var(--line2); border-radius: 8px;
+    padding: 6px 9px; font: 12.5px var(--sans); outline: none;
+  }
+  .filters input { flex: 1; min-width: 140px; }
+  .filters select:focus, .filters input:focus { border-color: #3c5680; }
+  .filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+
+  /* ---------- drawer ---------- */
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(4,6,9,.55);
+    opacity: 0; pointer-events: none; transition: opacity .16s ease; z-index: 30;
+  }
+  .backdrop.on { opacity: 1; pointer-events: auto; }
+  aside.drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw);
+    background: var(--bg2); border-left: 1px solid var(--line2);
+    transform: translateX(102%); transition: transform .18s ease; z-index: 40;
+    display: flex; flex-direction: column;
+  }
+  aside.drawer.on { transform: none; }
+  .drawer-head { display: flex; gap: 10px; align-items: flex-start; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .drawer-head .grow { flex: 1; min-width: 0; }
+  .drawer-head .x {
+    background: none; border: 1px solid var(--line2); color: var(--muted);
+    width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1;
+  }
+  .drawer-head .x:hover { color: var(--text); border-color: #3c4b60; }
+  .drawer-body { padding: 14px 18px; overflow: auto; }
+  .drawer-body h3 { margin: 18px 0 8px; font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .6px; }
+  .drawer-body h3:first-child { margin-top: 0; }
+  .drawer-body pre {
+    margin: 0; padding: 12px 14px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px;
+    white-space: pre-wrap; word-break: break-word; font: 12.5px/1.6 var(--sans);
+    color: #d9dfe9;
+  }
+  .drawer .kv2 { display: grid; grid-template-columns: 84px minmax(0,1fr); gap: 5px 10px; font-size: 12.5px; margin: 0; }
+  .drawer .kv2 dt { color: var(--muted); }
+  .drawer .kv2 dd { margin: 0; }
+  .ackrow { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px dashed var(--line); font-size: 12.5px; }
+  .ackrow:last-child { border-bottom: 0; }
+  .ackrow .mono { font-size: 12px; }
+  .reply { padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--card); }
+  .reply .h { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+  .reply .b { font-size: 12.5px; color: #d9dfe9; white-space: pre-wrap; }
+  footer.foot { padding: 6px 22px; color: var(--dim); font-size: 11.5px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand"><b>AgentHex</b><span class="buspath" id="buspath"></span></div>
+  <span class="pill" id="bus-state"><span class="dot" style="background:var(--ok)"></span><span>open</span></span>
+  <span class="pill ro">只读 · owner 视图</span>
+  <div class="spacer"></div>
+  <div class="clock" id="clock"></div>
+</header>
+
+<div class="summary" id="summary"></div>
+
+<main>
+  <div class="col">
+    <section class="card">
+      <h2>需要注意 <span class="count" id="attn-count"></span><span class="hint">系统已发出的 warning，不是推断</span></h2>
+      <div id="attention"></div>
+    </section>
+
+    <section class="card">
+      <h2>在场 <span class="count" id="roster-count"></span><span class="hint">quiet = 距上次见到 / 声明的 poll interval</span></h2>
+      <div id="roster"></div>
+    </section>
+
+    <section class="card">
+      <h2>消息流 <span class="count" id="flow-count"></span><span class="hint">点开看正文与回执</span></h2>
+      <div class="filters">
+        <select id="f-role"><option value="">全部 role</option></select>
+        <select id="f-kind"><option value="">全部 kind</option></select>
+        <input id="f-q" type="search" placeholder="搜索正文 / wp / id">
+        <label><input type="checkbox" id="f-overdue"> 只看超时</label>
+      </div>
+      <table class="flow">
+        <thead>
+          <tr><th>时间</th><th>kind</th><th>from → to</th><th>摘要</th><th>回执</th></tr>
+        </thead>
+        <tbody id="flow"></tbody>
+      </table>
+      <div class="empty" id="flow-empty" hidden>没有符合条件的消息</div>
+    </section>
+
+    <section class="card">
+      <h2>时间线 <span class="hint">每 role 一条道；空心 = 还有 receiver 没收到</span></h2>
+      <div id="tl-wrap"></div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="card" id="handoff-card" hidden>
+      <h2>handoff · <span id="handoff-who"></span><span class="hint">unreachable 时发给其他人的包</span></h2>
+      <div id="handoff"></div>
+    </section>
+
+    <section class="card">
+      <h2>待投票 <span class="count" id="prop-count"></span><span class="hint">unreachable 的成员退出计票</span></h2>
+      <div id="proposals"></div>
+    </section>
+
+    <section class="card">
+      <h2>锁 <span class="count" id="lock-count"></span><span class="hint">cooperative record，不是强制</span></h2>
+      <div id="locks"></div>
+    </section>
+
+    <section class="card">
+      <h2>系统事件 <span class="count" id="ev-count"></span></h2>
+      <div id="events"></div>
+    </section>
+  </div>
+</main>
+
+<footer class="foot">
+  prototype · 样本数据，全部相对当前时间生成 · 最终版接只读 SQLite（写禁用的连接，单事务快照）· 无外部资源
+</footer>
+
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div class="grow" id="drawer-title"></div>
+    <button class="x" id="drawer-close" aria-label="关闭">×</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<script>
+"use strict";
+
+/* ---------- time ---------- */
+const NOW = Date.now();
+const MIN = 60000;
+const t = (min) => NOW - min * MIN;
+
+const pad = (n) => String(n).padStart(2, "0");
+const fmtHM = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+const fmtDur = (min) => min < 60 ? Math.round(min) + "m" : Math.floor(min / 60) + "h" + pad(Math.round(min % 60));
+const ago = (ms) => fmtDur((NOW - ms) / MIN);
+
+/* ---------- kinds ---------- */
+const KIND = {
+  dispatch:      { color: "#6ea8fe", label: "dispatch" },
+  question:      { color: "#f5b544", label: "question" },
+  status:        { color: "#8b95a7", label: "status" },
+  review:        { color: "#b18cff", label: "review" },
+  done:          { color: "#35d399", label: "done" },
+  decision:      { color: "#3fc7d4", label: "decision" },
+  "join-request":{ color: "#b18cff", label: "join-request" },
+  "end-proposal":{ color: "#b18cff", label: "end-proposal" },
+  probe:         { color: "#f59e0b", label: "probe" },
+  warning:       { color: "#f87171", label: "warning" },
+  notice:        { color: "#8fb7d9", label: "notice" }
+};
+const isSystemKind = (k) => ["join-request", "end-proposal", "probe", "warning", "notice"].includes(k);
+
+/* ---------- sample data (offsets in minutes) ---------- */
+const D = {
+  bus: { name: "agenthex-demo", path: "D:\\workspace\\agenthex-demo", state: "open", created: t(122), keyHint: "6f1a…c2" },
+
+  members: [
+    {
+      role: "ag-manager", platform: "Antigravity", platformNote: "planner",
+      state: "present", interval: 10, lastSeen: t(1), joined: t(122),
+      profile: { characteristics: "task slicing, acceptance, integration", responsibilities: "work packages, manifest approval, merge order", interval: "10m" },
+      checkpoint: "WP-15 已派发；等 sol-coder 的 done 后做集成，顺手把锁策略写进 WP-16",
+      unread: 2, locks: 0
+    },
+    {
+      role: "sol-coder", platform: "Codex", platformNote: "coder",
+      state: "present", interval: 10, lastSeen: t(3), joined: t(119),
+      profile: { characteristics: "implementation inside locked paths only", responsibilities: "WP-15: recipe fixtures", interval: "10m" },
+      checkpoint: "WP-15: recipe fixtures 迁移 2/3，剩 3 个用例；测试已绿",
+      unread: 0, locks: 2
+    },
+    {
+      role: "sol-reviewer", platform: "Codex", platformNote: "reviewer",
+      state: "unreachable", interval: 15, lastSeen: t(41), joined: t(118),
+      probeSent: t(25), unreachableAt: t(10),
+      profile: { characteristics: "audit, never edits an implementation", responsibilities: "WP-14 review, lock release paths", interval: "15m" },
+      checkpoint: "WP-14 复核中：锁释放顺序可疑，像 double-free；已向 ag-manager 提 question，等回复",
+      unread: 1, locks: 2
+    },
+    {
+      role: "prism", platform: "ZCode", platformNote: "analyst",
+      state: "joining", interval: 10, lastSeen: t(4), joined: null, requested: t(4),
+      profile: { characteristics: "read-only summaries, no code", responsibilities: "weekly digest of the bus", interval: "10m" },
+      checkpoint: "", unread: 0, locks: 0
+    }
+  ],
+
+  proposals: [
+    {
+      id: "P-2", type: "join", role: "prism", at: t(4),
+      required: ["ag-manager", "sol-coder"],
+      votes: { "ag-manager": { at: t(3), note: "" } },
+      profileNote: "只读分析，不碰代码"
+    }
+  ],
+
+  messages: [
+    { id: "M-112", kind: "review", from: "sol-reviewer", to: ["ag-manager"], wp: "WP-14", at: t(44),
+      body: "WP-14 review：逻辑通过，测试覆盖到并发 release。\n\n一处建议：两个线程同时 release 同一批路径时，现有断言只测了单线程，建议补一个交错用例再合。",
+      acks: { "ag-manager": t(43) } },
+    { id: "M-114", kind: "dispatch", from: "ag-manager", to: ["sol-coder", "sol-reviewer"], wp: "WP-15", at: t(38), due: t(8),
+      body: "WP-15 派发：把 recipe fixtures 迁到 table-driven。\n\n锁的路径：tests/fixtures/recipes/ 下全部文件，另加 docs/plan.md 第 9 节。先 claim 再动。",
+      acks: { "sol-coder": t(37) } },
+    { id: "M-115", kind: "question", from: "sol-reviewer", to: ["ag-manager"], wp: "WP-16", at: t(31), due: t(21),
+      body: "double-free 是断言问题还是真 bug？\n\n我看到的顺序：release A 成功 → release B 失败 → 第二次 release A。如果是真 bug，锁状态会提前回到空闲。",
+      acks: { "ag-manager": t(29) } },
+    { id: "M-116", kind: "status", from: "sol-coder", to: ["ag-manager", "sol-reviewer"], wp: "WP-15", at: t(24),
+      body: "WP-15 进度 2/3：fixtures 已迁 12 个用例，剩 3 个。没有碰锁外的文件。",
+      acks: { "ag-manager": t(23) } },
+    { id: "M-119", kind: "decision", from: "ag-manager", to: ["sol-coder", "sol-reviewer"], wp: "WP-16", at: t(21), replyTo: "M-112",
+      body: "接受 review 建议：交错用例进 WP-16。\n锁策略同时定下来：purpose 必填，release 必须校验 owner 和 purpose，不做隐式释放。",
+      acks: { "sol-coder": t(19) } },
+    { id: "M-120", kind: "probe", from: "system", to: ["sol-reviewer"], at: t(25), system: true,
+      body: "系统探测：你已超过声明的 15m 没有出现。回一条 ack 即可，不需要业务回复。",
+      acks: {} },
+    { id: "M-121", kind: "warning", from: "system", to: ["ag-manager"], at: t(11), about: "M-115", system: true,
+      body: "提醒：M-115 的回复已超期（due 21m 前）。对方在等，补一条回复或把它降级。",
+      acks: {} },
+    { id: "M-122", kind: "notice", from: "system", to: ["ag-manager", "sol-coder"], at: t(10), about: "sol-reviewer", system: true,
+      body: "sol-reviewer 被标记 unreachable：probe 无回应。它的 2 个锁没有被动，仍在它名下。handoff 包见右侧。",
+      acks: {} },
+    { id: "M-123", kind: "status", from: "sol-coder", to: ["ag-manager"], wp: "WP-15", at: t(12),
+      body: "M3 面板筛选中：已改 2/3，卡在 role 过滤和 timeline 联动。",
+      acks: { "ag-manager": t(10) } },
+    { id: "M-124", kind: "done", from: "sol-coder", to: ["ag-manager"], wp: "WP-14", at: t(6), replyTo: "M-112",
+      body: "WP-14 done：3 个文件，测试全绿。锁已释放。",
+      acks: { "ag-manager": t(5) } },
+    { id: "M-125", kind: "join-request", from: "system", to: ["ag-manager", "sol-coder"], at: t(4), about: "P-2", system: true,
+      body: "prism 请求加入（ZCode，analyst，只读汇总）。当前 roster 随请求附上。需要你这一票。",
+      acks: {} }
+  ],
+
+  locks: [
+    { path: "tests/fixtures/recipes/", owner: "sol-coder", wp: "WP-15", purpose: "迁移 12/15 个用例到 table-driven", since: t(35) },
+    { path: "docs/plan.md", owner: "sol-coder", wp: "WP-15", purpose: "更新第 9 节 lock 列", since: t(35) },
+    { path: "src/agenthex/locks.py", owner: "sol-reviewer", wp: "WP-14", purpose: "复核 release 路径，只读", since: t(52) },
+    { path: "tests/test_locks.py", owner: "sol-reviewer", wp: "WP-14", purpose: "补交错用例（未开始）", since: t(52) }
+  ],
+
+  events: [
+    { at: t(122), text: "owner 创建 bus；key 显示一次，只存 hash（<span class='mono'>6f1a…c2</span>）" },
+    { at: t(121), text: "<span class='rl'>ag-manager</span> 加入（首人直通，无需投票）" },
+    { at: t(119), text: "<span class='rl'>sol-coder</span> 加入（ag-manager 一票通过）" },
+    { at: t(118), text: "<span class='rl'>sol-reviewer</span> 加入（2/2 通过）" },
+    { at: t(25), text: "probe 发给 <span class='rl'>sol-reviewer</span>（静默超 15m）" },
+    { at: t(11), text: "warning：<span class='rl'>ag-manager</span> 回复超时（M-115）" },
+    { at: t(10), text: "<span class='rl'>sol-reviewer</span> 标记 unreachable；handoff 包已发" },
+    { at: t(4), text: "<span class='rl'>prism</span> 请求加入；计票 = ag-manager, sol-coder" }
+  ]
+};
+
+/* ---------- helpers ---------- */
+const $ = (s) => document.querySelector(s);
+const el = (tag, cls, html) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (html != null) n.innerHTML = html;
+  return n;
+};
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const memberOf = (role) => D.members.find((m) => m.role === role);
+const presentish = (m) => m.state === "present" || m.state === "unreachable";
+
+/* ---------- top ---------- */
+function renderTop() {
+  $("#buspath").textContent = D.bus.path;
+  const clock = () => {
+    const d = new Date();
+    $("#clock").textContent = "now " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  };
+  clock(); setInterval(clock, 1000);
+}
+
+/* ---------- summary ---------- */
+function renderSummary() {
+  const present = D.members.filter((m) => m.state === "present").length;
+  const unreachable = D.members.filter((m) => m.state === "unreachable").length;
+  const joining = D.members.filter((m) => m.state === "joining").length;
+  const unacked = D.messages.reduce((acc, m) => acc + Object.keys(m.acks || {}).length, 0);
+  const overdue = D.messages.filter((m) => m.due && m.due < NOW && !allAcked(m)).length;
+  const locks = D.locks.length;
+
+  const box = $("#summary");
+  box.innerHTML = "";
+  const add = (k, v, sub, cls) => {
+    const d = el("div", "stat" + (cls ? " " + cls : ""),
+      `<span class="k">${k}</span><span class="v">${v}${sub ? ` <small>${sub}</small>` : ""}</span>`);
+    box.appendChild(d);
+  };
+  add("state", "open", "rev 0 · 2h", "");
+  add("present", present, "/ 4", "");
+  add("unreachable", unreachable, "锁未动", unreachable ? "alert" : "");
+  add("joining", joining, "等投票", "");
+  add("locks", locks, "条 purpose", "");
+  add("超期未回", overdue, "", overdue ? "alert" : "");
+  add("ack 总数", unacked, "", "");
+}
+
+const allAcked = (m) => m.to.every((r) => m.acks && m.acks[r]);
+const missingAcks = (m) => m.to.filter((r) => !(m.acks && m.acks[r]));
+
+/* ---------- attention ---------- */
+function renderAttention() {
+  const box = $("#attention");
+  const rows = [];
+
+  D.members.filter((m) => m.state === "unreachable").forEach((m) => {
+    rows.push(["bad", "!", `<b>${esc(m.role)}</b> 已掉线 ${fmtDur((NOW - m.unreachableAt) / MIN)}，probe 未回。
+      <div class="sub">锁 <span class="mono">${m.locks}</span> 个未动，未处理邮件 <span class="mono">${m.unread}</span> 封；handoff 包在右侧。</div>`]);
+  });
+  D.messages.filter((m) => m.kind === "warning").forEach((m) => {
+    rows.push(["warn", "!", `${esc(m.from)} 发出的 warning 等处理：
+      <div class="sub"><span class="mono">${esc(m.id)}</span> · ${esc(short(m.body, 60))}</div>`]);
+  });
+  D.proposals.forEach((p) => {
+    const waiting = p.required.filter((r) => !p.votes[r]);
+    if (waiting.length) rows.push(["info", "i", `加入请求 <b>${esc(p.role)}</b> 还差
+      <span class="mono">${waiting.join(", ")}</span> 的票。
+      <div class="sub">发起 ${ago(p.at)} 前；vote_due 10m 前不发 warning。</div>`]);
+  });
+  const quiet = D.members.filter((m) => m.state === "present" && (NOW - m.lastSeen) / MIN > m.interval);
+  quiet.forEach((m) => rows.push(["info", "i", `<b>${esc(m.role)}</b> 安静 ${fmtDur((NOW - m.lastSeen) / MIN)}，还没到 probe。</div>`]));
+
+  if (!rows.length) rows.push(["info", "✓", "没有需要注意的。"]);
+
+  box.innerHTML = "";
+  rows.forEach(([cls, ico, html]) => {
+    const row = el("div", "attn-row");
+    row.appendChild(el("div", "attn-ico " + (cls === "warn" ? "warn" : cls === "info" ? "info" : ""), ico));
+    row.appendChild(el("div", "attn-body", html));
+    box.appendChild(row);
+  });
+  $("#attn-count").textContent = rows.filter((r) => r[0] !== "info" || r[1] === "i").length;
+}
+
+/* ---------- roster ---------- */
+const stateCls = { present: "st-present", quiet: "st-quiet", unreachable: "st-unreachable", joining: "st-joining" };
+const stateLabel = { present: "present", unreachable: "unreachable", joining: "joining", left: "left" };
+
+function renderRoster() {
+  const box = $("#roster");
+  box.innerHTML = "";
+  D.members.forEach((m) => {
+    const quietMin = (NOW - m.lastSeen) / MIN;
+    const ratio = Math.min(quietMin / (m.interval * 2), 1);
+    const cls = m.state === "unreachable" ? "bad" : quietMin > m.interval ? "warn" : "";
+
+    const row = el("div", "member");
+    row.appendChild(el("div", "who", `<div class="role">${esc(m.role)}</div><div class="plat">${esc(m.platform)} · ${esc(m.platformNote)}</div>`));
+
+    const st = el("div", "state");
+    const pill = el("span", "pill " + (stateCls[m.state] || ""),
+      `<span class="dot"></span><span>${stateLabel[m.state] || m.state}</span>`);
+    st.appendChild(pill);
+    row.appendChild(st);
+
+    const met = el("div", "met");
+    met.innerHTML = `
+      <div class="bar"><i class="${cls}" style="width:${(ratio * 100).toFixed(1)}%"></i><u style="left:50%"></u></div>
+      <div class="lbl">quiet ${fmtDur(quietMin)} / interval ${m.interval}m</div>`;
+    row.appendChild(met);
+
+    const ck = el("div", "ck", `<b>${esc(m.role)}</b> · ${m.checkpoint ? esc(m.checkpoint) : "<i>没有 checkpoint</i>"}`);
+    ck.title = m.checkpoint || "";
+    row.appendChild(ck);
+
+    const badges = el("div", "badges",
+      (m.unread ? `<span class="badge bad">✉ ${m.unread}</span>` : "") +
+      (m.locks ? `<span class="badge">🔒 ${m.locks}</span>` : ""));
+    row.appendChild(badges);
+    box.appendChild(row);
+  });
+  $("#roster-count").textContent = D.members.length;
+}
+
+/* ---------- flow ---------- */
+function renderFlow() {
+  const role = $("#f-role").value;
+  const kind = $("#f-kind").value;
+  const q = $("#f-q").value.trim().toLowerCase();
+  const onlyOverdue = $("#f-overdue").checked;
+
+  const list = D.messages
+    .filter((m) => (!role || m.from === role || m.to.includes(role)))
+    .filter((m) => (!kind || m.kind === kind))
+    .filter((m) => !q || (m.body + " " + (m.wp || "") + " " + m.id + " " + m.from).toLowerCase().includes(q))
+    .filter((m) => !onlyOverdue || (m.due && m.due < NOW && !allAcked(m)))
+    .sort((a, b) => b.at - a.at);
+
+  const body = $("#flow");
+  body.innerHTML = "";
+  list.forEach((m) => {
+    const tr = el("tr", isSystemKind(m.kind) ? "sys" : "");
+    tr.dataset.id = m.id;
+    const k = KIND[m.kind] || { color: "#888", label: m.kind };
+    const recipients = m.to.map((r) => {
+      const acked = m.acks && m.acks[r];
+      return `<span class="${acked ? "ok" : "miss"}" title="${esc(r)} ${acked ? "已 ack " + fmtHM(acked) : "未 ack"}"></span>`;
+    }).join("");
+    const overdue = m.due && m.due < NOW && !allAcked(m);
+    tr.innerHTML = `
+      <td class="t">${fmtHM(m.at)}</td>
+      <td><span class="kind"><span class="kc" style="background:${k.color}"></span>${esc(k.label)}</span></td>
+      <td class="fromto">${esc(m.from)}<span class="arrow">→</span>${esc(m.to.join(", "))}</td>
+      <td class="subj"><span class="s">${esc(short(m.body.replace(/\n+/g, " · "), 78))}</span>${m.wp ? `<span class="wp">${esc(m.wp)}</span>` : ""}
+        ${overdue ? `<span class="due"> · 超期 ${fmtDur((NOW - m.due) / MIN)}</span>` : ""}</td>
+      <td><span class="rc">${recipients}</span></td>`;
+    tr.addEventListener("click", () => openDrawer(m.id));
+    body.appendChild(tr);
+  });
+
+  $("#flow-empty").hidden = list.length > 0;
+  $("#flow-count").textContent = list.length + " / " + D.messages.length;
+}
+
+function fillFilters() {
+  const rs = $("#f-role"), ks = $("#f-kind");
+  [...new Set(D.messages.flatMap((m) => [m.from, ...m.to]))].sort().forEach((r) => {
+    rs.appendChild(new Option(r, r));
+  });
+  [...new Set(D.messages.map((m) => m.kind))].forEach((k) => {
+    ks.appendChild(new Option(k, k));
+  });
+  ["change", "input"].forEach((ev) => {
+    rs.addEventListener(ev, renderFlow); ks.addEventListener(ev, renderFlow); $("#f-q").addEventListener(ev, renderFlow); $("#f-overdue").addEventListener(ev, renderFlow);
+  });
+}
+
+/* ---------- timeline ---------- */
+function renderTimeline() {
+  const W = 820, H0 = 26, LANE = 40, LEFT = 92, RIGHT = 18;
+  const roles = ["ag-manager", "sol-coder", "sol-reviewer", "prism"];
+  const laneY = (r) => H0 + roles.indexOf(r) * LANE + 10;
+  const span = 52; // minutes shown
+  const x = (ms) => LEFT + ((span - (NOW - ms) / MIN) / span) * (W - LEFT - RIGHT);
+  const H = H0 + roles.length * LANE + 22;
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "tl");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+  // axis ticks
+  for (let i = 0; i <= 3; i++) {
+    const mm = span - (span / 3) * i;
+    const xx = LEFT + ((span - mm) / span) * (W - LEFT - RIGHT);
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", xx); line.setAttribute("x2", xx);
+    line.setAttribute("y1", H0 - 6); line.setAttribute("y2", H - 16);
+    line.setAttribute("class", "lane");
+    g.appendChild(line);
+    const tx = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    tx.setAttribute("x", xx); tx.setAttribute("y", 12); tx.setAttribute("text-anchor", "middle");
+    tx.textContent = mm === 0 ? "now" : "-" + Math.round(mm) + "m";
+    g.appendChild(tx);
+    svg.appendChild(g);
+  }
+
+  // lanes
+  roles.forEach((r) => {
+    const y = laneY(r);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", LEFT); line.setAttribute("x2", W - RIGHT);
+    line.setAttribute("y1", y); line.setAttribute("y2", y);
+    line.setAttribute("class", "lane");
+    svg.appendChild(line);
+    const lab = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    lab.setAttribute("x", LEFT - 8); lab.setAttribute("y", y + 4);
+    lab.setAttribute("text-anchor", "end"); lab.setAttribute("class", "lane-label");
+    lab.textContent = r;
+    svg.appendChild(lab);
+  });
+
+  // reply links
+  D.messages.filter((m) => m.replyTo && m.from !== "system").forEach((m) => {
+    const p = D.messages.find((x) => x.id === m.replyTo);
+    if (!p || p.from === "system" || !roles.includes(m.from) || !roles.includes(p.from)) return;
+    const x1 = x(p.at), x2 = x(m.at), y1 = laneY(p.from), y2 = laneY(m.from);
+    const mid = (x1 + x2) / 2;
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`);
+    path.setAttribute("class", "link");
+    svg.appendChild(path);
+  });
+
+  // dots
+  D.messages.forEach((m) => {
+    const k = KIND[m.kind] || { color: "#888" };
+    const y = laneY(m.from);
+    const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    c.setAttribute("cx", x(m.at)); c.setAttribute("cy", y); c.setAttribute("r", 4.2);
+    c.setAttribute("class", "dot");
+    c.setAttribute("fill", allAcked(m) ? k.color : "none");
+    c.setAttribute("stroke", k.color); c.setAttribute("stroke-width", "1.6");
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = `${m.id} ${fmtHM(m.at)} ${m.kind} ${m.from}→${m.to.join(",")}${allAcked(m) ? "" : " (未全部收到)"}`;
+    c.appendChild(title);
+    const hit = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    hit.setAttribute("cx", x(m.at)); hit.setAttribute("cy", y); hit.setAttribute("r", 9);
+    hit.setAttribute("fill", "transparent"); hit.style.cursor = "pointer";
+    hit.addEventListener("click", () => openDrawer(m.id));
+    svg.appendChild(c); svg.appendChild(hit);
+  });
+
+  // unreachable marker
+  D.members.filter((m) => m.state === "unreachable").forEach((m) => {
+    const y = laneY(m.role);
+    const xx = x(m.unreachableAt);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", xx); line.setAttribute("x2", xx);
+    line.setAttribute("y1", y - 16); line.setAttribute("y2", y + 16);
+    line.setAttribute("stroke", "#f87171"); line.setAttribute("stroke-width", "1"); line.setAttribute("stroke-dasharray", "3 3");
+    svg.appendChild(line);
+    const tx = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    tx.setAttribute("x", xx + 5); tx.setAttribute("y", y - 19);
+    tx.setAttribute("fill", "#f87171"); tx.textContent = "unreachable";
+    svg.appendChild(tx);
+  });
+
+  const wrap = $("#tl-wrap");
+  wrap.innerHTML = "";
+  wrap.appendChild(svg);
+}
+
+/* ---------- handoff ---------- */
+function renderHandoff() {
+  const gone = D.members.filter((m) => m.state === "unreachable");
+  const card = $("#handoff-card");
+  if (!gone.length) { card.hidden = true; return; }
+  card.hidden = false;
+  card.classList.add("handoff-alert");
+  const m = gone[0];
+  $("#handoff-who").textContent = m.role;
+
+  const unhandled = D.messages.filter((x) => x.to.includes(m.role) && !(x.acks && x.acks[m.role]) && !isSystemKind(x.kind));
+  const mine = D.locks.filter((l) => l.owner === m.role);
+
+  $("#handoff").innerHTML = `
+    <dl class="kv">
+      <dt>最后出现</dt><dd class="mono">${fmtHM(m.lastSeen)} · ${fmtDur((NOW - m.lastSeen) / MIN)} 前</dd>
+      <dt>probe</dt><dd class="mono">${fmtHM(m.probeSent)} 发出 · 无回应</dd>
+      <dt>标记</dt><dd class="mono">${fmtHM(m.unreachableAt)} · 可逆，任何一次调用就恢复</dd>
+    </dl>
+    <h2 style="border:0;padding:10px 16px 0;color:var(--muted)">on-call record</h2>
+    <div class="pad" style="padding-top:6px">
+      <pre style="margin:0;padding:10px 12px;background:var(--card2);border:1px solid var(--line);border-radius:10px;white-space:pre-wrap;font:12.5px/1.6 var(--sans);color:#d9dfe9">${esc(m.checkpoint || "（为空）")}</pre>
+    </div>
+    <h2 style="border:0;padding:8px 16px 0;color:var(--muted)">锁 · ${mine.length}</h2>
+    <ul class="mini-list" style="padding-top:8px">
+      ${mine.map((l) => `<li><span class="m">🔒</span><span class="x"><b class="mono" style="font-size:11.5px">${esc(l.path)}</b><small>${esc(l.wp)} · ${esc(l.purpose)}</small></span></li>`).join("")}
+    </ul>
+    <h2 style="border:0;padding:8px 16px 0;color:var(--muted)">未处理邮件 · ${unhandled.length}</h2>
+    <ul class="mini-list" style="padding-top:8px">
+      ${unhandled.map((x) => `<li><span class="m">${esc(x.id)}</span><span class="x"><b>${esc(x.kind)}</b> ${esc(short(x.body.replace(/\n+/g, " "), 64))}<small>${esc(x.from)} · ${ago(x.at)} 前</small></span></li>`).join("") || `<li class="empty" style="padding:0 0 0 22px">没有</li>`}
+    </ul>`;
+}
+
+/* ---------- proposals ---------- */
+function renderProposals() {
+  const box = $("#proposals");
+  box.innerHTML = "";
+  if (!D.proposals.length) {
+    box.appendChild(el("div", "empty", "没有进行中的投票。"));
+    $("#prop-count").textContent = "0";
+    return;
+  }
+  D.proposals.forEach((p) => {
+    const req = p.required.map((r) => {
+      const v = p.votes[r];
+      const gone = memberOf(r);
+      if (!gone || gone.state === "unreachable" || gone.state === "left") {
+        return `<div class="voter"><span class="vote-mark absent">–</span>${esc(r)} <span style="color:var(--dim)">已退出计票</span></div>`;
+      }
+      if (v) return `<div class="voter"><span class="vote-mark yes">✓</span>${esc(r)} <span style="color:var(--muted)">accept · ${ago(v.at)} 前</span></div>`;
+      return `<div class="voter"><span class="vote-mark wait">…</span>${esc(r)} <span style="color:var(--muted)">未投票</span></div>`;
+    }).join("");
+
+    const card = el("div", "", `
+      <div class="pad" style="padding-bottom:4px">
+        <div style="display:flex;align-items:baseline;gap:8px">
+          <span class="mono" style="font-size:12px;color:var(--muted)">${esc(p.id)}</span>
+          <b style="font-size:14px">${esc(p.role)}</b>
+          <span class="pill" style="font-size:11px">join</span>
+          <span style="margin-left:auto;color:var(--dim);font-size:11.5px" class="mono">${ago(p.at)} 前</span>
+        </div>
+        <div style="color:var(--muted);font-size:12.5px;margin-top:4px">${esc(p.profileNote || "")}</div>
+      </div>
+      <div class="pad" style="padding-top:4px">
+        <div style="font-size:11.5px;color:var(--dim);margin:2px 0 4px">需要 ${p.required.length} 票</div>
+        ${req}
+      </div>`);
+    box.appendChild(card);
+  });
+  $("#prop-count").textContent = D.proposals.length;
+}
+
+/* ---------- locks ---------- */
+function renderLocks() {
+  const box = $("#locks");
+  box.innerHTML = "";
+  D.locks.forEach((l) => {
+    const owner = memberOf(l.owner);
+    const gone = owner && owner.state === "unreachable";
+    const row = el("div", "lockn" + (gone ? " gone" : ""), `
+      <div class="bar"></div>
+      <div>
+        <div class="p">${esc(l.path)}</div>
+        <div class="pur">${esc(l.purpose)}</div>
+        <div class="meta">${esc(l.owner)}${gone ? " · unreachable" : ""} · ${esc(l.wp)} · ${ago(l.since)} 前</div>
+      </div>`);
+    box.appendChild(row);
+  });
+  if (!D.locks.length) box.appendChild(el("div", "empty", "没有锁。"));
+  $("#lock-count").textContent = D.locks.length;
+}
+
+/* ---------- events ---------- */
+function renderEvents() {
+  const box = $("#events");
+  box.innerHTML = "";
+  [...D.events].sort((a, b) => b.at - a.at).forEach((e) => {
+    box.appendChild(el("div", "event",
+      `<span class="t">${fmtHM(e.at)}</span><span class="e">${e.text}</span>`));
+  });
+  $("#ev-count").textContent = D.events.length;
+}
+
+/* ---------- drawer ---------- */
+function openDrawer(id) {
+  const m = D.messages.find((x) => x.id === id);
+  if (!m) return;
+  const k = KIND[m.kind] || { color: "#888", label: m.kind };
+  const replies = D.messages.filter((x) => x.replyTo === m.id);
+  const parent = m.replyTo ? D.messages.find((x) => x.id === m.replyTo) : null;
+
+  $("#drawer-title").innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span class="kind"><span class="kc" style="background:${k.color}"></span>${esc(k.label)}</span>
+      <span class="mono" style="font-size:12px;color:var(--muted)">${esc(m.id)}</span>
+      ${m.wp ? `<span class="badge">${esc(m.wp)}</span>` : ""}
+      ${m.due ? `<span class="badge ${m.due < NOW ? "bad" : ""}">due ${fmtHM(m.due)}</span>` : ""}
+    </div>
+    <div style="margin-top:6px;font-size:13px" class="mono">${esc(m.from)} → ${esc(m.to.join(", "))}</div>
+    <div style="color:var(--muted);font-size:12px;margin-top:2px">${fmtHM(m.at)} · ${ago(m.at)} 前</div>`;
+
+  const ackRows = m.to.map((r) => {
+    const a = m.acks && m.acks[r];
+    return `<div class="ackrow"><span class="mono">${esc(r)}</span>
+      <span style="color:${a ? "var(--ok)" : "var(--bad)"}">${a ? "ack " + fmtHM(a) : "未收到"}</span></div>`;
+  }).join("");
+
+  const replyHtml = replies.map((r) => `
+    <div class="reply"><div class="h">${esc(r.id)} · ${esc(r.from)} · ${fmtHM(r.at)}</div>
+      <div class="b">${esc(r.body)}</div></div>`).join("");
+
+  const parentHtml = parent ? `<div class="reply" style="cursor:pointer" data-goto="${esc(parent.id)}">
+      <div class="h">回复 ${esc(parent.id)} · ${esc(parent.from)} · ${fmtHM(parent.at)}</div>
+      <div class="b">${esc(short(parent.body.replace(/\n+/g, " "), 140))}</div></div>` : "";
+
+  $("#drawer-body").innerHTML = `
+    <h3>正文</h3>
+    <pre>${esc(m.body)}</pre>
+    <h3>回执 · 收到 ≠ 回复</h3>
+    ${ackRows}
+    ${m.about ? `<h3>关于</h3><div class="mono" style="font-size:12.5px">${esc(m.about)}</div>` : ""}
+    ${parentHtml ? `<h3>这条回复</h3>${parentHtml}` : ""}
+    ${replyHtml ? `<h3>后续回复 · ${replies.length}</h3>${replyHtml}` : ""}`;
+
+  $("#drawer-body").querySelectorAll("[data-goto]").forEach((n) => {
+    n.addEventListener("click", () => openDrawer(n.dataset.goto));
+  });
+
+  $("#backdrop").classList.add("on");
+  $("#drawer").classList.add("on");
+  $("#drawer").setAttribute("aria-hidden", "false");
+}
+function closeDrawer() {
+  $("#backdrop").classList.remove("on");
+  $("#drawer").classList.remove("on");
+  $("#drawer").setAttribute("aria-hidden", "true");
+}
+
+/* ---------- init ---------- */
+renderTop();
+renderSummary();
+renderAttention();
+renderRoster();
+fillFilters();
+renderFlow();
+renderTimeline();
+renderHandoff();
+renderProposals();
+renderLocks();
+renderEvents();
+
+$("#backdrop").addEventListener("click", closeDrawer);
+$("#drawer-close").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+</script>
+</body>
+</html>

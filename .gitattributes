@@ -1,0 +1,14 @@
+# Store text with LF and let each platform check it out natively.
+* text=auto
+
+# Files that must keep LF on every platform.
+*.py text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+
+# Files that must keep CRLF on Windows.
+*.bat text eol=crlf
+*.cmd text eol=crlf

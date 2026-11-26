@@ -1,0 +1,958 @@
+# AgentHex plan
+
+Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24; [section 23](#23-changes) lists what changed and why. Nothing described here has been implemented.
+
+## 1. How to read this plan
+
+The plan is written to be built from. It is in five parts:
+
+| Part | Sections | What it settles |
+| --- | --- | --- |
+| Concepts | 2 to 5 | what the words mean, and the shape of the whole |
+| Rules of one bus | 6 to 13 | messages, membership, packages, locks, settings |
+| The contract | 14 to 15 | the commands and the data behind them |
+| Platform and delivery | 16 to 20 | views, the skill, engineering, the roadmap |
+| Record | 21 to 23 | decisions, open defaults, changes |
+
+A rule in this plan stands in one of three ways:
+
+- **Agreed (D).** Settled in discussion with the owner. The number refers to the decision log (section 21.1). Do not overturn one; if it looks wrong, raise it with the owner.
+- **Proposed (P).** A default that has not been confirmed on its own (section 22). It may be built on, and it must not be overturned silently.
+- **Led (I).** An implementation decision taken on the owner's delegation (D61): the owner settles the macro design and leaves how it is built to whoever builds it. They are listed in section 21.2 so that the owner can overturn any of them.
+
+## 2. Goal
+
+AgentHex is a local platform that AI coding agents join in order to work together. The agents may come from different platforms; all of them run on one machine.
+
+For the agents it provides:
+
+- a message bus with delivery receipts and reply threads;
+- a membership protocol: joining by consent, presence that is observed, leaving with a handoff;
+- work packages: records of what has to be handed over, by whom, and how far it has got;
+- a cooperative file-lock registry, one lock to one package.
+
+For the owner it provides a control panel over every bus, a panel for each bus, and figures and advice on how the buses are being used.
+
+It does not do the work. Planning, implementing and reviewing stay with the agents. AgentHex carries their words and keeps the books.
+
+## 3. Principles
+
+1. **The bus comes first.** It is created before any agent exists and belongs to none of them.
+2. **Nothing about the agents is written down in advance.** Who they are is runtime state.
+3. **Admission takes consent.** Every member present must accept a proposal, and nobody agrees by being absent.
+4. **Identity is a credential**, not a name typed on a command line.
+5. **Presence is observed, not requested.** Normal traffic proves that a member is alive; only a quiet one is probed.
+6. **Leaving is a right. Leaving silently is not.**
+7. **The System speaks, and says it once.** Its warnings reach the member they concern, ahead of everything else, and are never repeated.
+8. **One settling, however it is reached.** A command and the clock advance the bus by the same step, in the same code.
+9. **Nothing changes except through an event.** A command never alters the state without leaving a fact behind.
+10. **The contract is the command line.** The backend is an implementation detail.
+11. **A member is shown only what it needs to act.** Everything else stays with AgentHex.
+12. **A package is taken, never imposed.** Naming a member puts nobody under an obligation.
+13. **Whatever cannot be known before real use is a setting**, not code, and a setting belongs to one thing.
+
+## 4. Terms
+
+These words are used exactly as defined here, in documents, code and discussion.
+
+| Term | Meaning |
+| --- | --- |
+| **AgentHex** | the software. It stores and delivers, settles what is due, answers commands, and serves the pages. It never interprets the body of a message. When it needs a fact, it is told in a command or a structured field. |
+| **bus** | the channel: the store, the messages and their receipts, the packages and the locks. Also the unit AgentHex is made of (section 5). |
+| **System** | a special member of the bus. No AI plays it. It is the sender of every system message: proposals, probes, warnings, notices, and the second round of a package offer. It is not a program and runs nothing. |
+| **timer** (provisional name) | the background process of AgentHex, one for each bus, that settles on the clock. It is not the System. |
+| **agent** | a session on some platform. It has a context, a budget of turns, and it can end or crash; none of that is visible to the bus. The word is used only at the boundary of joining and leaving. |
+| **member** | a seat on the bus. Only the bus's own records describe it. Every rule is about members. One agent holds at most one seat at a time. |
+| **owner** | the person who created the bus. Not a member. |
+| **applicant** | an agent that holds the bus key and has asked to join. |
+| **message** | what travels on the bus. Structured. Its body is text that AgentHex stores and passes on. |
+| **system message** | a message whose sender is the System. The kinds are `join-request`, `end-proposal`, `probe`, `warning`, `notice`, and the System's round of an offer. |
+| **receipt** | one per recipient of a message: who acknowledged, when, and with an optional `verdict`. A reply is not a receipt, and a receipt is not a reply. |
+| **kind** | what the recipient owes. Members start with `question` (a reply) and `report` (nothing). |
+| **ask**, **inform** | the two classes of ordinary message: one that owes a reply, and one that owes nothing. The class follows from the kind. |
+| **proposal** | a specialised message from the System that every member present when it was made must vote on: `join` or `end`. A vote is a receipt with a `verdict`. |
+| **probe** | a specialised message from the System to one quiet member, with a deadline. An acknowledgement answers it. |
+| **warning** | a specialised message from the System, issued once, that something the member should have done is overdue. A probe is not a warning. |
+| **work package**, **package** | a record on the bus: a piece of work, its specification, who asked for it, at most one member doing it, and a recorded state. It is not a message. |
+| **requester** | the member that made a package. |
+| **assignee** | the member that took a package and has not given it back. |
+| **lock** | a cooperative record that a path is taken. It always belongs to a package. |
+| **holder** | the member whose `recv` first returned an ask that needs one answer. |
+| **due**, **hard deadline** | for a thing that waits: the `due` is when it starts to be overdue and the warning is sent; the hard deadline is when waiting ends and AgentHex acts. |
+| **settling** | the one step by which the bus advances: what is due is settled, oldest first, in one write transaction. |
+| **trigger** | what starts a settling: a command, or the clock. There is no third. |
+| **event** | a fact that has happened on the bus, appended and never changed. |
+| **control panel** | the page above all buses: lists them, creates them. The owner's alone. |
+| **panel** | the page of one bus: what is on it, and the owner's commands for that bus. |
+| **monitor** | the read-only view of one bus in the terminal. |
+
+## 5. The shape of the whole
+
+### 5.1 A bus is the unit
+
+AgentHex is one platform of any number of independent buses. Nothing of one bus is visible from another (D56).
+
+```
+AgentHex                      the platform: a local web application
+  control panel               above the buses: lists them, creates them, destroys them
+    bus                       the unit: its directory, its store, the System, the timer
+      panel, monitor          views of that one bus
+```
+
+Creating a bus makes everything that belongs to it at the same time: its directory and store, the System as a member, and the timer. Nobody sets up any of them apart from the others (D55).
+
+The contract for members does not change with this. A member knows one bus, through one command and its JSON.
+
+### 5.2 Where a bus lives
+
+A bus lives in a directory of its own under a workspace, `.agenthex/` (P02). It is never made apart from a workspace, because its locks take their paths from the workspace's root. The owner gives the path of the workspace on the control panel, or picks it from the places the registry already knows (D62).
+
+A workspace holds at most one bus, open or closed. A second one is refused with the reason; the first has to be destroyed first (D64).
+
+### 5.3 The registry
+
+The control panel knows the buses from one registry of AgentHex's own, kept in a directory of its own under the user's home directory: where each bus is, and whether it is open or closed (D60). The registry holds places and nothing else. Everything a bus contains stays in the bus's directory.
+
+AgentHex writes in three places only: the bus directory, the registry, and the `exclude` file of a git repository the bus is made in (section 8.1). It writes nothing else into a workspace, and nothing into a platform's directories.
+
+### 5.4 States of a bus
+
+`open`, `closing`, `closed`. A bus is created `open`. It becomes `closing` by the owner's `close` or by an end proposal that passed. It becomes `closed` when it is `closing` and no present member remains. A closed bus stays readable until the owner destroys it.
+
+## 6. The core: triggers, rules, events, settling
+
+### 6.1 One line for every change
+
+Nothing on the bus changes by itself, and nothing changes except through an event (D54). Every change runs along one line:
+
+```
+trigger  ->  rule  ->  event  ->  state
+```
+
+- **A trigger** is a command or the clock.
+- **A rule** decides what happens. The rule of a command is short. The rules of deadlines are in sections 7 to 12.
+- **An event** is a fact that has happened, appended to the log and never changed: a package taken, a message sent, an ask withdrawn, a member marked unreachable.
+- **The state** is what the events have left behind: the state of each package, the last-seen time of each member, each inbox.
+
+A command never changes the state except through an event. The metrics (section 16.3) are counts of events, and the views read the same events for their timeline. The state is kept in tables as usual; events are not replayed to rebuild it.
+
+### 6.2 A settling
+
+Whoever triggers it, a settling is the same step, in one `BEGIN IMMEDIATE` transaction:
+
+1. **The caller.** Refresh the caller's last-seen time. If it was unreachable, it is present again. Its `away` ends.
+2. **What is due.** Take every deadline that has passed, oldest first, and run the rule of each. A rule checks that its deadline still means anything before it acts: an ask that was answered is not withdrawn.
+3. **The operation asked for**, if a command triggered the settling. Its rule runs, and produces its own events.
+
+A rule may append events, messages and new deadlines. A rule never starts a settling of its own: whatever it makes due at once is handled inside the same transaction.
+
+### 6.3 Deadlines are kept in one table
+
+A deadline is set when the event that starts the wait happens, and it is an absolute time (I02). All deadlines are rows of one table, `pending`: what rule, about which thing, when it is due, and when it was settled. A settling reads it with one query, ordered by the time due.
+
+| Deadline | Set when | Rule that runs |
+| --- | --- | --- |
+| `member.quiet` | on every call of a present member | send it a probe |
+| `probe.expire` | when a probe is sent | mark the member unreachable |
+| `vote.due` | when a proposal is made, one row per voter | warn a voter that has not voted |
+| `vote.hard_due` | when a proposal is made | withdraw the proposal |
+| `ask.due` | when an ask is sent, one row per receiver that owes an answer | warn it |
+| `ask.hold` | when an ask gets a holder | end the hold |
+| `ask.hard_due` | when an ask is sent | withdraw what is unanswered |
+| `offer.due` | when a round starts, one row per member offered | warn one that has not taken the package |
+| `offer.hard_due` | when a round starts | end the round |
+| `delivery.due` | when a delivery time is set | warn the assignee |
+| `delivery.hard_due` | when a delivery time is set | return the package to `open` |
+
+When the thing a deadline is about is settled first, its row is marked settled and the rule never runs.
+
+### 6.4 The timer
+
+AgentHex runs one background process for each bus, the **timer**. It wakes at a fixed interval and runs a settling when anything is due. It does nothing else: it sends nothing that the rules do not call for, and it is not the System (D53).
+
+The timer is there for punctuality. Because a command and the clock advance the bus by the same step, deadlines are kept even when every member is stuck, and the owner's views show the bus as it is. A settling never differs because the timer asked for it.
+
+The timer is there for punctuality and for nothing else. If it is not running, nothing is lost and nothing is wrong: the next call settles everything that ran out in the meantime, oldest first.
+
+**Each bus keeps its own timer, and the platform has none.** The process that serves the pages settles nothing, so that closing the control panel stops no clock (D58).
+
+**Its life.** It stops by itself when its bus closes. If it dies otherwise, by a crash, a restart of the machine or a sandbox killing it, it is brought back: any call, at its start, finds that the bus's timer is not running and starts it, and so does the control panel when it is opened. The owner never has to know (D59).
+
+Two timers on one bus must not happen, and would do no harm if they did: a settling is one `BEGIN IMMEDIATE` transaction, and the second would find nothing left to do. So the check for whether the timer is running needs only to be sound, not perfect.
+
+**To be tried before S1.** Whether a process started by an agent's call outlives that call, on each platform. It cannot be reasoned out. If it does not, the timer is started at every call only to be killed when the call ends: time is still kept, but not cleanly, and the design must be revisited (D59).
+
+### 6.5 The clock is injectable
+
+Every rule reads the time from one place. In tests the clock is set to any moment, and a rule is tested by moving the clock, never by waiting.
+
+## 7. Messages
+
+### 7.1 What a message carries
+
+| Belongs to | Field | Content |
+| --- | --- | --- |
+| AgentHex | `msg_id` | assigned in order |
+| AgentHex | `created_at` | when it was sent |
+| AgentHex | `sender` | the member, taken from its credential; a member cannot send in another's name. For a system message, the System. |
+| AgentHex | `recipients` | fixed when the message is sent. `all` means every present member other than the sender. |
+| AgentHex | `receipts` | one per recipient |
+| The sender | `to` | one member, several, or `all` |
+| The sender | `kind` | one of the kinds in use |
+| The sender | `body` | text. AgentHex stores it and passes it on. |
+| The sender | `reply_to` | optional: the message this one answers |
+| The sender | `tag` | optional: a free label for grouping |
+| The sender | `due` | optional (P01); otherwise the default of the kind applies |
+| The sender | `answer` | for an ask with several receivers: `one` or `each` (section 7.4) |
+| AgentHex | `about` | for a system message and for an announcement: the message, proposal or package it concerns |
+| AgentHex | `due_at`, `hard_due_at` | the deadlines, once computed |
+| AgentHex | `holder`, `hold_until` | for an ask that needs one answer |
+| AgentHex | `withdrawn_at` | when it was withdrawn, if it was |
+
+A message has one recipient or several. Each recipient holds its own receipt, for a direct message and for a broadcast alike. A message counts as safely received when every recipient has acknowledged it (D20).
+
+**What a member is shown.** `recv` returns only what the member needs in order to act: the sender's fields, who else received it, and whether it has been answered or withdrawn when that matters. The fields that only AgentHex uses, such as a deadline or the structured content behind a proposal, are left out (D26). When a member wants a fact that is not in a message, it asks in a command.
+
+### 7.2 Kinds
+
+Members start with two kinds, chosen by what the recipient owes (D21):
+
+| Kind | The recipient owes |
+| --- | --- |
+| `question` | a reply |
+| `report` | nothing |
+
+New kinds are added when real use asks for them. Each addition states the same two things: whether a reply is owed, and the default deadline. A stage of a workflow is not a kind; a delivery, a review's verdict or a decision is a `report`, or a change to a package. The list is a setting (section 13).
+
+### 7.3 Asks and informs
+
+Among ordinary messages there are two classes, and the line is the one that separates the kinds (D34):
+
+- An **ask** owes a reply. It can wait only so long. At its `due` the member that owes the answer is warned once. At its hard deadline AgentHex withdraws it: it leaves the inbox of every member that has not answered, and the sender alone is told that the receiver did not respond. The sender is then free to move on to other work.
+- An **inform** owes nothing. It is never withdrawn. The receiver must come to know it, however late.
+
+The class follows from the kind, so a new kind is covered by this rule without any extra field.
+
+### 7.4 An ask with several receivers
+
+A sender may address an ask to several members, because any of them could answer, or because their loads differ and it cannot tell who is free. It says which of the two it means (D35):
+
+- **`one`: one answer is enough.** The first answer settles the ask.
+- **`each`: every receiver answers.** Each one owes a reply on its own. A receiver that has not answered by the hard deadline is withdrawn from the ask, and the sender is told who did not respond.
+
+When one answer is enough, AgentHex keeps several members from working on the same ask at once. The member doing the work never thinks about it; the rule for members is only: handle what `recv` returns.
+
+1. The first member whose `recv` returns the ask is its **holder**. AgentHex records that and starts the hold.
+2. While the ask is held, `recv` does not return it to any other member, so they go on with what else they have.
+3. When the holder answers, the ask is settled and leaves every inbox. A later answer from another member is refused, and that member is told who already answered.
+4. If the holder has not answered when the hold time passes, the hold ends and the ask is returned to the other members.
+
+Two members may still `recv` the same ask at the same moment, before either is recorded as holder. AgentHex cannot prevent that; the refusal of the later answer is what limits the waste.
+
+A member that is `away` is never made holder, and is not returned such an ask (I05). An ask addressed only to members that are `away` waits without a holder, and its deadlines run all the same: the sender can see on the roster who is away. When the holder is marked unreachable, its hold ends at once (I13).
+
+### 7.5 Order of delivery
+
+`recv` returns what the member has not acknowledged and what is still its to see, in three tiers (D65), each in order of `msg_id`:
+
+1. warnings;
+2. other system messages;
+3. ordinary messages.
+
+A member processes its inbox in order and the System's messages come first, so it never needs a deadline to decide what to handle first.
+
+`recv` does not return: a withdrawn message; an ask that another member holds; an offer of the second round to a member that is `away`. It never acknowledges anything.
+
+### 7.6 Replying
+
+`send --reply-to <id>` makes a message that answers another. The message answered must exist.
+
+For an ask that needs one answer, only the holder's reply settles it; a reply from any other member is refused, with the holder named. For an ask that every receiver answers, the reply of each recipient settles its part. Any member may answer a message in a thread; only a recipient's reply counts as an answer to an ask (I04).
+
+### 7.7 Two kinds of task
+
+Work can be asked of another member in two ways, kept apart by what the deliverable is (D37). AgentHex cannot enforce this, since it does not read a body; the rule is stated in `SKILL.md`.
+
+| | An ask, by message | A work package |
+| --- | --- | --- |
+| The deliverable | the reply itself | something to be handed over |
+| State | none; it ends with the answer | recorded until the package ends |
+| Locks | none | may carry them |
+| How it is accepted | it is answered | the member takes the package itself |
+
+What can be settled in a reply is an ask. What has to be handed over, and followed until it is handed over, is a package. A message may mention a package but never puts one on anybody: "please take package 7" is a pointer, and package 7 is taken only when the member takes it.
+
+## 8. Membership
+
+### 8.1 Creating a bus
+
+The owner creates a bus on the control panel, or with `agenthex create` in a terminal. Either way three things happen at once: the bus directory and store are made, the System comes into being as a member, and the timer is started (D55). The registry gets the bus. Inside a git repository, the bus directory is also added to `.git/info/exclude`, so that credentials are never committed (I11).
+
+The bus key is generated and shown once. Only a hash of it is stored, so it really is available only to whoever was there at creation. `key rotate` issues a new one and invalidates the old; admitted members keep working (D04).
+
+The key is the invitation and nothing else. There are no invitation records and AgentHex never invites anyone. The owner starts a session on a platform and gives that agent the key and the role it should take.
+
+### 8.2 Joining
+
+A joining agent presents a profile:
+
+| Field | Content |
+| --- | --- |
+| `role` | unique among present members |
+| `platform` | which agent platform it runs on |
+| `characteristics` | what it is and what it is good at |
+| `responsibilities` | what it intends to take care of |
+| `poll_interval` | the longest it will go without checking its inbox; a promise |
+
+The request becomes a proposal from the System: a system message of kind `join-request` to every member present at that moment. Its content is its body, written by AgentHex from the profile; the structured profile is kept for admission and is not shown (D25).
+
+- **Whose votes count** is fixed when the request is made: the members present at that moment. Every one of them must accept (D27). A member that later leaves or becomes unreachable still owes its vote. Nobody is taken to have agreed by being absent, and no proposal passes while one of them has not voted.
+- **A member does not vote on its own succession.** The proposal goes to every member present but the one being succeeded.
+- **A member answers with a vote**, `vote <id> --accept` or `--reject "reason"`. The vote is its receipt; there is no separate acknowledgement.
+- **One rejection refuses the request** at once, with the reason recorded. The applicant is told the reason, and so is every member that voted.
+- **When every required member has accepted**, AgentHex admits the new member, issues its credential, and notifies everyone.
+- **The first member needs no votes.** On a bus with nobody present, the request is admitted directly.
+- **No request is accepted on a closing bus.**
+- **Role names are judged by the members** (D05). They are unique among present members, and a member that is asked to vote can run `roster` to see the names in use. AgentHex checks only structure, for example that the member named by `--succeed` really is unreachable.
+
+The applicant learns the outcome by `join --status <id>`: `pending`, `accepted` (the credential is returned once), `refused` (with the reason), or `withdrawn`.
+
+A proposal that is settled, by passing or by being refused, leaves the inbox of every member, including those who had not voted. They are not told: there is nothing for them to unlearn (I06).
+
+### 8.3 Credentials
+
+Admission issues a random token. Its hash is stored; the token itself is shown once, through `agenthex join --status`. By default it is saved under the bus directory in a file named after the role, so later calls need only `--as <role>`. A successor joining under the same role name overwrites that file (D06).
+
+The credential exists for lifecycle, not for secrecy. It lets AgentHex attribute every message to one admission, revoke a member that has left or been replaced, and tell two sessions apart. See section 18.4.
+
+### 8.4 Presence
+
+Joining promises that a member will not go longer than its `poll_interval` without checking its inbox.
+
+- Every call made with a credential refreshes the member's **last seen** time. Normal traffic is the proof of life.
+- A present member that has not been seen for longer than its declared interval receives a **probe**: a system message to it alone. The probe is answered by acknowledging it; no business reply is wanted (D07).
+- The probe's deadline is one more declared interval, as a multiple set by `probe_factor` (P03). When it passes without an acknowledgement, the member is marked **unreachable**.
+- **Unreachable is reversible.** Any later call by that member restores it, and the others are told it is back. Its packages and locks were never touched.
+- When a member is marked unreachable, the others are told, and the notice names the packages it held.
+
+Member states: `present`, `unreachable`, `left`, `replaced`, `ejected`. A member that is `away` is present; `away` is a mark on it and not a state.
+
+**`away`.** A member about to run something long declares it: `agenthex away 20m --note "full test suite"` (D46).
+
+- **It is not probed.** During the declared time it is sent no probe and is not marked unreachable.
+- **It is not offered work.** It is not made the holder of an ask, and it is left out when a package is offered to every member present.
+- **It still owes its votes**, and it still receives every message; it reads them when it returns.
+- **It ends by itself.** The member's next call ends it. A member that runs a command in the middle of its task ends its `away` by doing so, and that same call restarts its interval, so nothing is counted against it.
+- **It does not last forever.** Past the declared time the member is treated like any other: it is probed at once, since it is already past its interval, and marked unreachable if the probe is not answered.
+
+How long a member may declare is capped by `away_max`. A declaration longer than the cap is cut to the cap, and the call says so. A member's estimate of its own task must not decide how long the bus may be held up.
+
+Whether a member needs `away` depends on its platform (section 17.2). Where a session is woken by a message, a member keeps receiving while it works and needs `away` only for a long step in the foreground. Where it is not, a member cannot read at all until its current step is over, and `away` is what keeps that from being counted against it (D47).
+
+### 8.5 When a member reads
+
+A member decides for itself when to read. Every operation is one call that returns what was done, so a member never has to stop and wait after asking for something. It works on what it has, and reads its inbox when it has finished what is in hand and chooses to read.
+
+That a member then reads late is not left to good intentions. It is the presence rule above: each member declares how long it will go without checking, and AgentHex notices when it does not keep that.
+
+### 8.6 Leaving
+
+`agenthex leave --handoff "..."` takes effect at once. The credential is revoked. The packages it held return to `open` with their locks released and the handoff as their final note. The others are notified. Nobody's confirmation is needed: an unreachable member could otherwise trap everybody, and no agent should be held in a session against its will (D09).
+
+The handoff is required. A session's memory disappears with it; the note is the only thing left for whoever takes over.
+
+### 8.7 Unexpected exit
+
+A crashed agent cannot leave a note, so the trail has to exist beforehand:
+
+- **Every lock belongs to a package**, and the package states what it is for. A lock found after a crash says what was being done to its path and for which piece of work.
+- **Every package in hand carries a progress note**, written by its assignee: where the work stands and what comes next. The assignee writes it with one call, which also returns the note as it was, at milestones and before a long task, never on a schedule (D49).
+
+When a member is declared unreachable, nothing of its packages moves. They stay taken, with their locks and their notes, until it returns or a successor takes its place.
+
+### 8.8 Taking over an unreachable member
+
+There is exactly one way: a new session joins under the same role name with `--succeed <role>` and goes through the vote of every other member present. On admission the predecessor becomes `replaced` and its credential is revoked, so it cannot come back and start a second one. Its taken packages pass to the successor with their locks and notes, a package offered to it is offered to the successor instead (I12), and a vote the predecessor owed is owed by the successor (D29).
+
+Other members cannot take a package or a lock from an unreachable member. If that is really needed, the owner acts (section 8.10).
+
+### 8.9 Ending a session
+
+Any member may propose to end the session: `agenthex end --note "..."`. The proposal goes through the same vote as a join. Once every member present has accepted (D15):
+
+- the bus enters **closing**: no join request is accepted, no new proposal is made, and no new package is made; those already made may be finished, given back or dropped (I17);
+- members leave one by one, each with a handoff;
+- when no present member remains, the bus **closes** and stays readable.
+
+The owner may close the bus at any time, without a vote. That puts it into `closing` the same way; members are told and leave, and one that stays can be ejected (I09). An individual member leaving early is not the end of the session; the rest carry on until someone proposes again.
+
+### 8.10 Owner overrides and destroying a bus
+
+The owner's commands are given on the panel, or in an interactive terminal on the machine. Each asks for a confirmation, and a reason is recorded (D16).
+
+| Command | Effect |
+| --- | --- |
+| `admin release <path>...` | takes the lock off the path, whichever package holds it |
+| `admin eject <role> --reason "..."` | removes a member: credential revoked, its packages return to `open` with their locks released, the others notified with the reason |
+| `close` | puts the bus into `closing` |
+| `destroy` | on the control panel only: removes a closed bus for good |
+
+Agents have no way to remove one another. Removal is needed because a member that is alive, keeps reading and simply never votes holds every proposal, and presence cannot catch that.
+
+**Destroying a bus.** A closed bus keeps its records and stays readable. The owner may go further and destroy it (D63):
+
+- only a bus in the `closed` state can be destroyed, never one that is open or closing, so that a wrong click can at most close a bus and can never remove work in progress with its whole history;
+- the owner confirms it a second time;
+- only what AgentHex made is removed: the bus directory and its entry in the registry, and nothing else in the workspace.
+
+## 9. Proposals
+
+### 9.1 What a proposal is for
+
+A proposal is not the announcement of a decision. It is a question: the one who asks does not know the other members' situation, and each of them judges from what it knows whether the thing may go ahead (D28). Joining and ending the session are such questions, because every member present is changed by the answer.
+
+What the sender already knows to be fine, and that merely affects the others, is an ordinary message, a `report`: it informs and asks for nothing. A member that is unsure which of the two applies asks itself whether it needs the others' judgement or only their attention.
+
+### 9.2 Proposals are specialised messages
+
+A proposal is a message in full: it has an id, a time, the System as sender, recipients and receipts, and it travels in the same inbox and the same log as everything else. What sets it apart is its kind, which the System alone may use, and how its receipts are settled (D25). A vote is a receipt carrying a `verdict`, so it is one step and never needs a separate acknowledgement. A proposal has no table of its own.
+
+### 9.3 A missing vote waits
+
+A member that becomes unreachable leaves the proposal where it is: neither passed nor refused. If it returns, it votes as usual. If a successor takes its place, the successor owes the vote. Unreachable is reversible, and a proposal withdrawn over a false alarm would have to be made again (D29).
+
+### 9.4 Due and hard deadline
+
+Every proposal carries a `due` of `vote_due` and a hard deadline of `vote_hard_due`, counted from the moment it is made. The `due` is when a missing vote starts to be overdue and the member is warned; the hard deadline is when waiting ends. Both are the same for every proposal and are never set by the applicant or the proposer (D31).
+
+### 9.5 Withdrawal
+
+When a proposal passes its hard deadline, AgentHex withdraws it (D30):
+
+1. **It is marked withdrawn.** Its outcome is failure, with the passing of the hard deadline as the reason.
+2. **It leaves the inbox of every member that has not dealt with it.** They will not see it in `recv` and have nothing to answer.
+3. **The votes already cast come to nothing.** They stay in the log as receipts and produce no result.
+4. **Those who dealt with it, and the one who asked, are told.** Every member that voted on it, and the applicant or proposer behind it, receive a notice that it was withdrawn. A member that never saw it is not told: there is nothing for it to unlearn.
+
+A withdrawn proposal stays in the log, marked as withdrawn. That somebody asked, and nobody answered in time, is itself a fact worth seeing.
+
+## 10. Warnings
+
+**Principle:** every warning is delivered to the member it concerns, as a system message, and shown to the owner in the views. The two see the same findings. The views display what the System has issued; they do not infer (D12).
+
+A warning is a specialised message from the System. Its kind is `warning`, its body says what is waiting, and it names the message or package concerned. A member answers it only by doing the thing; it owes no reply of its own.
+
+| Warning | Trigger | Ends when |
+| --- | --- | --- |
+| Reply overdue | the member owes an answer to an ask and has not given it by the `due` | the ask is answered, or withdrawn |
+| Vote overdue | a proposal has waited for the member's vote longer than `vote_due` | the member votes, or the proposal is settled or withdrawn |
+| Offer overdue | a package is offered to the member and it has not taken it by `offer_due` | the member takes the package, or the round ends |
+| Delivery overdue | the member holds a package and its delivery time has passed without a delivery | the member delivers, sets a later time, or the package returns to `open` |
+| Probe | the member has not been seen for longer than it declared, and is not `away` | the member is seen again, or marked unreachable |
+
+**A warning is issued once.** It is sent when its trigger is met and not again while the situation lasts (D50). A member that has not acted on it is either not there, in which case a second one would not reach it either, or has chosen to wait, in which case a second one would only cost it a turn. What ends the waiting is the hard deadline, and each hard deadline tells whoever needs to know.
+
+A probe is not an overdue warning. It does not say that something was left undone; it asks whether the member is still there, and is its own kind.
+
+Not issued, for now: a warning about mail that was never collected. When the member comes back, that mail and the probe are already at the top of what it receives. The behaviour is a switch in the configuration, off by default, to be revisited after real use (D13).
+
+System messages are kept rare on purpose: each one costs the receiving agent a turn.
+
+## 11. Work packages
+
+### 11.1 What a package is
+
+A **work package** is a record on the bus: one piece of work to finish, with who asked for it, who holds it and how far it has got. Messages talk about it; it is not itself a message. It is created and moved on by commands, and each change of state is an event (D23).
+
+| Field | Content |
+| --- | --- |
+| `wp_id` | assigned by the bus; unique, never reused |
+| `title` | one line |
+| `spec` | self-contained: goal, paths involved, constraints, acceptance; free text that AgentHex neither reads nor checks |
+| `paths` | the exact paths the work is expected to touch; locked when the package is taken |
+| `requester` | the member that made it |
+| `named` | the members the requester wants to do it; may be empty |
+| `assignee` | the member that took it; empty until then |
+| `state` | section 11.2 |
+| `round` | `1` while the requester's offer stands, `2` once the package is open to all |
+| `note` | the assignee's progress note: where the work stands and what comes next |
+| `delivery_time` | optional; set by the assignee when it takes the package |
+| `history` | the events that changed it: who, when, and why |
+
+The specification lives on the bus, so the views can show it and whoever takes over finds it whole. AgentHex **records** the state of a package and enforces no workflow: it does not require an acceptance before anything, for example. What a requester accepts, and when, is left to the members.
+
+### 11.2 States
+
+| State | Meaning | Left by |
+| --- | --- | --- |
+| `offered` | round one: made and named to members; waiting for one of them to take it | a `take`; the end of round one; a `drop` |
+| `open` | round two: any member may take it | a `take`; the end of round two; a `drop` |
+| `taken` | an assignee holds it and is working | a `deliver`; a give-back; a `drop`; the delivery hard deadline; the assignee leaving |
+| `delivered` | the assignee says it is done; the requester has not accepted it | an `accept`; a `rework`; a `drop` |
+| `accepted` | the requester accepted it. Terminal. | |
+| `dropped` | the requester gave it up. Terminal. | |
+| `failed` | nobody took it in either round. Terminal. | |
+
+A package is made `offered` when it names members and `open` when it names none. `rework` returns `delivered` to `taken` (I07).
+
+### 11.3 Any member may make a package, and only a member can take it
+
+Any member may make a package and name the members it wants to do it. That member becomes the assignee only by taking the package. Nobody is put under an obligation by being named (D39).
+
+### 11.4 Hearing of a package
+
+A member hears of a package only when something changes, and only through its inbox. It never polls for packages, and nothing about packages is added to what `recv` otherwise returns, so that a member's input stays as small as its mail alone (D38, D42).
+
+Each change is announced by a short message that says what happened and names the package. The announcement is an ordinary `report` in the name of the member whose action it is, sent by AgentHex on that member's behalf when the command runs. The System's round is the one exception: it is announced by the System, because the offer is the System's.
+
+| Change | Who is told |
+| --- | --- |
+| made and named | the named members |
+| made and open to all | every present member |
+| the System's round | every present member that is not `away` |
+| taken, delivered | the requester |
+| accepted, dropped, put back into work | the assignee |
+| given back, returned by the delivery hard deadline | the requester and every present member |
+| failed | the requester alone |
+
+**A command returns what it did.** A command that changes a package returns the package as it now stands, whole. A member that takes a package gets its specification and its note in the same call, and never has to follow with `wp show`.
+
+### 11.5 Offering a package in two rounds
+
+Members rarely refuse outright; the common case is silence. So a package is offered in two rounds (D41):
+
+1. **The requester's round.** The requester names the members it wants, and the package is offered to them. They show that they take it by taking it; nothing else counts.
+2. **The System's round.** If none of them has taken the package by the time the round has ended, the System offers it again, to every present member that is not `away`.
+
+If nobody takes it in the second round either, the package **fails**. It ends there, and the requester alone is told. The requester then knows that the work has to be done differently: split up, described again, or taken by the requester itself.
+
+**When a round ends.** When every member offered has acknowledged the announcement without taking the package, or when the round passes `offer_hard_due`, whichever comes first (D43). An acknowledgement is only how a member shows that it has read the offer; taking the package is the one thing that counts as a yes.
+
+Each round has its own `offer_due` and `offer_hard_due`, counted from the moment it starts, and the two settings belong to the package offer alone (D51). At `offer_due` each member offered that has not taken the package is warned once.
+
+If there is nobody to offer the package to in the System's round, it fails at once (I05).
+
+### 11.6 A package has no priority
+
+Under competition for the members' time, every requester would soon mark its own package as most urgent, and the field would say nothing. How urgent a package is belongs in its specification and in the words of the requester, and each member judges for itself what to take first. AgentHex orders nothing by urgency (D44).
+
+### 11.7 Delivery time
+
+When a member takes a package it may say how long it expects to need. That is its own estimate and it is not required: nothing is set by the requester, and a package taken without one has no deadline (D52).
+
+1. **At the delivery time** the assignee is warned once. It may then set a later delivery time with one call, `wp extend`, as often as it keeps to this.
+2. **`delivery_hard_due` after the delivery time**, if the package is neither delivered nor extended, it returns to `open`: its locks are released, the assignee is told that the package is no longer its own, and any member may take it.
+
+So a package is taken away from its assignee only when the assignee was warned and did not answer. The note it left stays on the package, and whoever takes it next finds the work as it was left. A member that cannot read while it works must say a delivery time long enough for the whole task.
+
+### 11.8 Dropping a package, and giving one back
+
+Only the requester may drop a package, with `wp drop`, and the reason is required. It may do so in any state but the terminal ones, including while the package is being worked on: what it asked for may have changed, and stopping early costs less than finishing and being refused. Dropping releases every lock of the package, and the assignee is told, with the reason (D45).
+
+The assignee cannot drop a package, but it can give one back with `wp release`, with a note saying why. The package returns to `open` and the note reaches the requester with the announcement.
+
+### 11.9 The progress note
+
+The assignee keeps a short note on each package it holds: where the work stands and what comes next. `wp note <id> "..."` writes it and returns the note as it was. It is written at milestones and before a long task, never on a schedule.
+
+## 12. Locks
+
+A lock is a cooperative record. It says that a path is taken, and by which package; it stops nobody. Members respect it because the skill tells them to.
+
+**Every lock belongs to a package.** There are no locks outside one. The package is the reason for the lock, so a lock carries no purpose of its own: its purpose is the package's specification. The member holding the package holds its locks with it (D48).
+
+**What can be locked.** An exact path: no `*`, `?` or `[`. A directory is not locked as a whole, only the files named. The path is taken relative to the workspace root, may not escape it and may not be the root itself. Keys are case-folded, so two spellings of one path cannot both be locked on Windows.
+
+Whether directories should be lockable is left open until the pilot. AgentHex measures how often the exact paths get in the way: how many files a package locks, and how large a share of their folder they are.
+
+**Claiming.** Taking a package claims its paths, all or nothing: if any path is held by another package, the take fails, the member is not made assignee, and the answer lists every conflict with the package and member holding it. A path held by the same package is claimed again without complaint. The assignee may add more paths while it holds the package (I08).
+
+**When another package holds the path.** The member asks for it in a message, and the holder decides: it finishes, or gives its package back. Nobody takes a lock from a package. Only the owner may force a release, which takes the lock out of the package that held it.
+
+**Release.** The assignee releases a path when it no longer needs it. AgentHex releases a package's locks by itself when the package ends or loses its assignee: on `accepted` and `dropped`, when the package returns to `open`, and when the assignee leaves or is ejected. Locks stay through `delivered`, so that the assignee can still act on a rework (I10). A package whose assignee is unreachable keeps its locks untouched, and they pass to a successor with the package.
+
+**A small change.** A one-line fix needs a package too, so that it has something to hand over and something to show in the views. It costs one call: a package may be made and taken in the same command, with its paths.
+
+## 13. Configuration
+
+Thresholds and switches are configuration stored on the bus. Only the owner may change them; members can look. Every change is announced to all members as a system notice, so that nobody keeps acting on an old deadline (D14). A setting belongs to one thing: the deadline of an ask, of a proposal and of a package offer are set apart, and none of them reuses another's value (D51).
+
+| Setting | Meaning | Initial value |
+| --- | --- | --- |
+| `kinds` | the kinds members may use, each with whether a reply is owed and its default deadline | `question` (a reply), `report` (nothing) |
+| `due.<kind>` | default `due` for messages of that kind | `question`: 10 min; others: none |
+| `hard_due.<kind>` | when an ask of that kind is withdrawn because it was not answered (D36) | `question`: 15 min (P09) |
+| `ask_hold` | how long the holder of an ask keeps it to itself | 3 min (P08) |
+| `vote_due` | how long a proposal may wait for a vote before the warning | 10 min |
+| `vote_hard_due` | how long a proposal may wait before it is withdrawn (D31) | 60 min (P07) |
+| `offer_due` | when a member that has not taken a package it is offered is warned | 10 min (P11) |
+| `offer_hard_due` | when a round of offering ends with nobody taking the package | 15 min (P11) |
+| `delivery_hard_due` | how long past its delivery time a package may stay undelivered | 60 min (P12) |
+| `probe_factor` | the probe's deadline, as a multiple of the declared interval | 1 (P03) |
+| `away_max` | the longest a member may declare itself `away` for (D46) | 30 min (P10) |
+| `warn_uncollected` | warn a member about mail it never collected (D13) | off |
+| advice rules | for each rule in section 16.3, the threshold at which it speaks | section 16.3 |
+
+Initial values are first guesses. They exist to be changed on the evidence of the pilot.
+
+## 14. Commands
+
+### 14.1 The contract
+
+The contract is the command line, its JSON output and the bus-directory convention. The backend is one implementation of it (D17).
+
+- One executable, `agenthex`, on `PATH`.
+- Every command prints UTF-8 JSON. Exit codes: 0 success, 1 failure, 2 bad arguments. A failure prints `{"ok": false, "error": {"code", "message", "details"}}`. Errors are data.
+- Commands find the bus by walking up from the current directory; `--bus DIR` and an environment variable override.
+- A member passes `--as ROLE` on every call. Its credential is read from the file saved at admission.
+- A command that changes a package returns the package whole.
+
+### 14.2 The commands
+
+| Who | Command | Note |
+| --- | --- | --- |
+| Owner | `create --workspace DIR` | makes a bus: its directory, the System, the timer; shows the key once. Also on the control panel. |
+| | `key rotate` | new key, old one invalid |
+| | `config set <key> <value>` | changes a setting and announces it |
+| | `admin release <path>...` | takes locks off paths; confirmation |
+| | `admin eject <role> --reason "..."` | removes a member; confirmation |
+| | `close` | puts the bus into `closing` |
+| | `destroy` | control panel only; a closed bus; a second confirmation |
+| Applicant | `join --as ROLE --profile FILE --key KEY [--succeed ROLE]` | starts a join request |
+| | `join --status <id> --key KEY [--wait <sec>]` | the outcome; returns the credential once |
+| Member | `send --to <role[,role]|all> --kind <kind> [--answer one|each]` | `--body` or `--stdin`; `--reply-to`, `--tag`, `--due` |
+| | `recv [--wait <sec>] [--limit <n>]` | what has not been acknowledged, in the order of section 7.5 |
+| | `ack <msg_id> [--note "..."]` | idempotent; refused for anyone who is not a recipient |
+| | `vote <msg_id> --accept` or `--reject "reason"` | the receipt of a proposal |
+| | `end --note "..."` | proposes to end the session |
+| | `roster` | who is present, with profiles, states and `away` |
+| | `away <duration> --note "..."` | declares a long task |
+| | `wp open <title> --spec <text|FILE> [--named role,...] [--path p,...] [--take]` | makes a package; with `--take` takes it in the same call |
+| | `wp take <id> [--in <time>]` | takes it, claims its paths, returns it whole |
+| | `wp note <id> "..."` | writes the progress note, returns the one before |
+| | `wp deliver <id> --note "..."` | hands it over |
+| | `wp release <id> --note "..."` | gives it back to `open` |
+| | `wp extend <id> <time>` | sets a later delivery time |
+| | `wp accept <id>` | requester only |
+| | `wp rework <id> --note "..."` | requester only; back to `taken` |
+| | `wp drop <id> --reason "..."` | requester only |
+| | `wp show <id>`, `wp list [state]` | anyone |
+| | `lock add <wp_id> <path>...`, `lock release <wp_id> <path>...`, `lock list` | paths of a package the member holds |
+| | `leave --handoff "..."` | departs |
+| Anyone | `config` | lists the settings |
+| | `log` | the whole log with receipts; filters by tag, starting id and limit |
+| Owner | `agenthex` | starts the platform and opens the control panel in a browser |
+| | `monitor [--bus DIR]` | the read-only view in the terminal |
+
+## 15. Data model
+
+The store is SQLite in WAL mode. All writes run in one `BEGIN IMMEDIATE` transaction, the settling and the operation together.
+
+| Table | Content |
+| --- | --- |
+| `bus` | state; hash of the key |
+| `settings` | key, value, time of the last change |
+| `members` | role, platform, profile, declared interval, state, last seen, `away` until and its note, credential hash, admitted at |
+| `messages` | id, time, sender, kind, body, `reply_to`, tag, `about`, answer mode, deadlines, holder and hold, withdrawn at |
+| `receipts` | one row per message and recipient: time, `verdict`, note |
+| `packages` | section 11.1 |
+| `locks` | path key, display path, the package that holds it, time claimed |
+| `events` | id, time, kind, what it is about, who did it |
+| `pending` | the deadlines of section 6.3: rule, what it is about, due at, settled at |
+
+An inbox is not a table. What a member sees is its receipts that are missing, less what section 7.5 leaves out.
+
+## 16. Views
+
+### 16.1 Three views
+
+| View | Of what | Writes |
+| --- | --- | --- |
+| Control panel | every bus: where it is, its state, how many members are present | creates and destroys buses; the owner's alone |
+| Panel | one bus: everything below | nothing, except when the owner gives one of the owner's commands |
+| Monitor | one bus, in the terminal | nothing |
+
+The predecessor's monitor and panel carry over (see [the design record](design-comm-framework.md)). What changes:
+
+- Convention-based inference is removed. The views show what AgentHex has recorded and what the System has issued, and infer nothing.
+- The panel is no longer purely read-only: the owner's commands of section 8.10 are given on it. Each is one write of its own, like a command, and asks for its confirmation. With no owner's command given, the panel leaves the bus byte for byte as it was.
+- No view ever triggers a settling (D53).
+
+### 16.2 What the panel and the monitor show
+
+- The roster: each member's state, whether it is `away`, and how long it has been quiet against its declared interval.
+- Proposals awaiting votes, and who has not voted.
+- Members being probed, unreachable or `away`, and the packages they hold.
+- Packages by state: who they are offered to, who holds them, how far they are from their delivery time.
+- Locks, grouped by package.
+- The message flow and the timeline, with system events (join, leave, unreachable, back, replaced) among the messages.
+- Warnings issued.
+- The settings.
+
+The page keeps the predecessor's rules: all text is inserted as text and never as markup, one node per message, member and lock updated in place, and no request to any other origin.
+
+### 16.3 Metrics and advice
+
+AgentHex keeps track of how the bus is used and shows it to the owner, so that settings are changed on evidence and not on guesswork (D32). All of it belongs to AgentHex; the views only display the result.
+
+1. **Record.** AgentHex counts what happens on the bus. Every figure is a count of events, or of time between two events.
+2. **Present.** The views show these as figures and charts over time.
+3. **Advise.** On top of the figures AgentHex states advice about the settings, in the way a profiler reads its own traces and points at what to look at.
+
+An advice is always explicit about its ground: it names the setting, the numbers it was read from, and the rule that was applied. The rules are written down and their thresholds are settings, like every other value that cannot be known before real use. The owner decides; AgentHex never changes a setting on its own.
+
+Advice is for the owner alone. It appears in the views and is never sent as a message: only the owner can change a setting, a system message costs a member a turn, and a member told that a setting is wrong might act on it (D33).
+
+| Setting | Figures | Read for |
+| --- | --- | --- |
+| `ask_hold` | how long each ask waited for its answer, as a distribution; how many holds ran out and were answered by another member; how many later answers were refused | a hold too short, when holds often run out; too long, when asks often wait the whole hold and are then answered at once by someone else |
+| `vote_due`, `vote_hard_due` | how long each proposal took to pass; how many were withdrawn, and how many of those were made again and then passed | a hard deadline too short, when withdrawn proposals pass when made again |
+| `due.<kind>`, `hard_due.<kind>` | how many asks of each kind were answered late and how late; how long each ask waited before it was withdrawn; how many withdrawn asks were sent again and then answered | a deadline out of step with how long answers really take; a hard deadline too short, when withdrawn asks are often sent again |
+| `offer_due`, `offer_hard_due` | how many packages were taken in each round; how many failed | an offer too short, when packages fail and are then made again and taken |
+| `delivery_hard_due` | how many packages were returned by it, and how many of those were then taken and delivered | a deadline too short, when returned packages are taken at once by someone else |
+| `probe_factor`, the declared intervals | how many probes were answered, and how many ended in a member marked unreachable that later returned | a presence rule too eager, when unreachable members keep coming back |
+| `away_max` | how many declarations were cut to the cap | a cap too small, when declarations are often cut |
+| locks | for each package, how many files it locks and what share of their folder they are | whether exact paths are enough, or packages often lock most of a folder and directories should be lockable |
+
+The waiting time of an ask runs from the moment it is sent to the moment its answer arrives. It is also shown in its three parts, the receiver's own delay in fetching it, the hold, and the time spent answering, so that a long wait can be read at once.
+
+## 17. Telling agents how to join
+
+### 17.1 The skill
+
+The skill belongs to the tool. A release is two things: the executable and a `SKILL.md`. Each platform's own skill installer puts the skill where that platform looks for it (D18).
+
+`SKILL.md` is the single entry for agents. It is generic and contains no secrets. It states:
+
+- the profile format and the join procedure;
+- that every operation is one call that returns what was done, so the agent works on what it has and reads when it has finished what is in hand;
+- the obligation to check the bus at the declared interval, and how to keep doing it on each platform; and to declare `away` before a long task;
+- that acknowledging only confirms receipt, and that an offer the agent will not take is acknowledged all the same;
+- how to vote, and that a proposal is a question and not a decision announced;
+- that system messages come first and what to do about each;
+- the two kinds of task: what can be settled in a reply is an ask, and what has to be handed over is a package;
+- that a lock belongs to a package, and how to keep the progress note;
+- how to leave;
+- which commands are the owner's.
+
+With the skill installed, the owner's first message to a session is one sentence: read the AgentHex skill, join as a role, here is the key, these are your responsibilities.
+
+### 17.2 How a member keeps receiving
+
+Platforms differ in whether a session is woken by a message (D47):
+
+- **ZCode, Antigravity.** A session is woken. A background `recv --wait 300` returns when a message arrives and wakes the session; the agent handles the message and arms the next one. It keeps receiving while it works, and needs `away` only for a long step in the foreground.
+- **Codex.** A session is not woken; the agent cannot read until its current step is over. The agent runs `recv --wait 45` between work steps, and declares `away` before a long task, with a delivery time long enough for the whole task when it holds a package.
+
+## 18. Engineering
+
+### 18.1 Layout
+
+The first version is built from the predecessor's Python code (D17). That code is the starting material and not something to move out as it is; the plan is the specification, and where the two conflict the plan wins. What the predecessor has and the plan keeps: the store in SQLite with receipts apart from content, recipients fixed when a message is sent, errors as data, the lock canonicalisation, the monitor's rendering and the panel's page.
+
+The code is laid out after the line of section 6.1 (I01): a store; the events; the settling with its deadline table; one module of rules for each subject of sections 7 to 12; the commands, each a thin wrapper that settles, runs a rule and prints; the timer; the web platform; the monitor.
+
+### 18.2 One executable
+
+The deliverable is a single executable named `agenthex`, placed on `PATH`. It must not need Python or any package manager at run time, because the shells of the different platforms cannot be assumed to have them. That build has not been tried yet; if it proves impractical, the fallback is `uv tool install` from a local directory, which needs no publication either.
+
+### 18.3 Tests
+
+- **An injectable clock.** No rule is tested by waiting.
+- **Scripted members.** They exercise every interleaving of the protocol: concurrent joins, a dead member holding a proposal, a false "unreachable" that recovers, succession, two members that `recv` the same ask at once, a holder that never answers.
+- **The settling by itself.** With the clock moved past each deadline in turn, and with several deadlines passed together, each rule runs once, in order, and a deadline that no longer means anything does nothing.
+- **The timer.** Deadlines are settled when no member calls; a killed timer is brought back by the next call; two timers on one bus do no harm.
+- **A read-only proof for the views.** A byte-for-byte comparison of the database and its write-ahead log before and after the monitor runs and the panel is read with no owner's command given.
+- **The timer experiment.** On each platform, a process started by an agent's call is checked to be alive after the call has ended.
+- **The monitor in a real console, and the panel in a real browser.**
+
+### 18.4 Trust model
+
+On one machine, under one operating-system account, there is no real security boundary: every local process can read the bus directory. Keys, credentials and confirmations exist to prevent mistakes, not malice. The skill tells agents plainly which commands are not theirs to run.
+
+The control panel and the panels listen on the loopback address only and accept only their own `Host` header, as the predecessor's panel does. On Windows they bind exclusively, so a second one on the same port fails with a clear message. A request that would change something must carry a token that only the page served by AgentHex has (I14).
+
+## 19. Roadmap and acceptance
+
+**Before S1: the timer experiment** of section 18.3, on each platform, with its result written down.
+
+| Stage | Content | Accepted when |
+| --- | --- | --- |
+| **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the timer | the scripted-member tests cover every rule of sections 6 to 10; the settling and timer tests pass |
+| **S2 Packages and locks** | packages with every state and command; the two rounds; the delivery time; locks; the progress note; the events the metrics need | the scripted-member tests cover every rule of sections 11 and 12 |
+| **S3 The platform** | the registry; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused |
+| **S4 Delivery** | `SKILL.md`; the single executable; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
+| **S5 Pilot** | a small real task with two or three platforms, beside the predecessor | the owner is satisfied and chooses the moment to switch |
+
+S1 finished is already usable: members can coordinate by message with membership and presence. Packages are a layer on top of that.
+
+Settings are expected to change during and after the pilot; that is what they are for. The pilot also decides whether directories become lockable.
+
+## 20. Not in scope
+
+- More than one machine.
+- Telling whether the process of an agent exists.
+- Reaching into a platform to wake an agent that has stopped polling. An agent that stops checking the bus is treated as unreachable.
+- Enforcing a work-package workflow.
+- A priority on a package.
+- A security boundary against a malicious agent.
+- The owner sending messages to members.
+- Telling the owner something while no view is open.
+- Directory locks, until the pilot has measured the need.
+
+## 21. Decision log
+
+### 21.1 Settled with the owner
+
+All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24, D20 to D49 on 2026-11-25, D50 onwards on 2026-11-26. "Agreed" means the owner confirmed it explicitly.
+
+| # | Topic | Decision | Status |
+| --- | --- | --- | --- |
+| D01 | Scope | several agent platforms, one machine | agreed |
+| D02 | Centre | the bus is the core: created first, independent of every agent | agreed |
+| D03 | Admission | every present member must accept; one rejection refuses | agreed |
+| D04 | Invitation | the bus key, shown once and stored hashed, used only to join; no invitation records | agreed |
+| D05 | Role names | unique among present members; duplicates judged by the members, who can call `roster` | agreed; the roster no longer travels with the request (D26) |
+| D06 | Identity | admission issues a per-member credential | agreed |
+| D07 | Presence | normal traffic is proof; probe only after the declared interval; unanswered probe means unreachable | agreed |
+| D08 | Process | replaced by D53 | replaced |
+| D09 | Leaving | takes effect at once, no confirmation, handoff required | agreed |
+| D10 | Unexpected exit | the trail exists beforehand: locks that say what they are for, a note kept up to date | agreed; carried by D48 and D49 |
+| D11 | Takeover | only by joining again under the same role name; what the predecessor held is inherited; predecessor revoked; owner may force-release | agreed |
+| D12 | Warnings | delivered to the member concerned, ahead of other mail; the owner sees the same | agreed |
+| D13 | Uncollected mail | no warning for now; a switch, off by default | agreed |
+| D14 | Settings | thresholds are bus configuration; only the owner changes them; changes are announced | agreed |
+| D15 | Session end | a proposal accepted by every present member; the owner may close at any time | agreed |
+| D16 | Removal | owner only, with a recorded reason and a confirmation | agreed |
+| D17 | Delivery | one executable on `PATH`, not a library; first built from the existing Python code; the backend may change | agreed |
+| D18 | Skill | belongs to the tool; shipped as `SKILL.md`; installed by each platform's own installer | agreed |
+| D19 | Name and licence | AgentHex; open source on GitHub; MIT | agreed |
+| D20 | Receipts | one receipt per recipient, for direct and broadcast messages alike; a message is safely received when every recipient has acknowledged | agreed |
+| D21 | Kinds | start with two, chosen by what the recipient owes: `question` (a reply) and `report` (nothing); new kinds are added when real use asks, each stating what is owed and its default deadline; a workflow stage is not a kind | agreed |
+| D22 | System | the bus is the channel; the System is a special member that no AI plays and that sends every system message; lookups go to AgentHex in commands, never to the System in messages | agreed |
+| D23 | Work package | a record on the bus, with an assigned id, a spec stored on the bus, at most one assignee and a recorded state; AgentHex records its state and enforces no workflow | agreed |
+| D24 | Agent and member | an agent is a platform session and exists for the bus only at the boundary of joining and leaving; a member is a seat on the bus, and every rule of the bus is about members; one agent holds at most one seat at a time | agreed |
+| D25 | Proposal and probe | specialised messages, not tables: the System is the sender, a vote is a receipt with a verdict, a probe is answered by an acknowledgement; a proposal's content is its body | agreed |
+| D26 | What a member sees | `recv` returns only what the member needs to act; fields that only AgentHex uses are left out | agreed |
+| D27 | Unanimity | a proposal needs the acceptance of every member present when it was made; a member that leaves or becomes unreachable still owes its vote, and nobody agrees by being absent; a member does not vote on its own succession | agreed |
+| D28 | Meaning of a proposal | a question asked because the sender does not know the other members' situation; what the sender knows to be fine and that only affects the others is a `report` | agreed |
+| D29 | A missing vote | waits: a member that becomes unreachable neither passes nor fails a proposal, its vote passes to a successor, and only the hard deadline withdraws a proposal | agreed |
+| D30 | Withdrawal of a proposal | past its hard deadline it is marked withdrawn, leaves the inbox of every member that has not dealt with it, its cast votes produce nothing, and only those who voted and the one who asked are told; it stays in the log | agreed |
+| D31 | Proposal deadlines | `vote_hard_due` is one setting, changed by the owner only; the same for every proposal, and never set by the applicant or proposer | agreed |
+| D32 | Metrics and advice | AgentHex records how the bus is used, shows it to the owner as figures and charts, and states advice about the settings; each advice names its setting, its numbers and its rule, and the rules' thresholds are settings; the owner decides and AgentHex changes nothing on its own | agreed |
+| D33 | Who sees advice | the owner alone, in the views; advice is never sent as a message | agreed |
+| D34 | Asks and informs | an ask owes a reply and is withdrawn past its hard deadline, with the sender alone told that the receiver did not respond; an inform owes nothing and is never withdrawn; the class follows from the kind | agreed |
+| D35 | An ask with several receivers | the sender chooses whether one answer is enough or every receiver answers; when one is enough, the first member to receive the ask holds it, other members are not returned it meanwhile, the first answer settles it and later answers are refused, and an unanswered hold ends with its hold time; members make no decision about any of this | agreed |
+| D36 | Hard deadline of an ask | `hard_due.<kind>`, set apart from `due.<kind>`, by the owner, for each kind that owes a reply; its figures are shown with the others | agreed |
+| D37 | Two kinds of task | an ask and a work package are told apart by their deliverable: the reply itself, or something to be handed over and followed; a message may mention a package but never puts one on anybody; the rule lives in `SKILL.md` | agreed |
+| D38 | Packages and commands | a member hears of a package through its inbox, by a short `report` in the name of the member whose action it is, and never polls for packages; a command that changes a package returns the package whole, so taking one needs no second call | agreed |
+| D39 | Who a package is addressed to | any member may create a package and name the member it wants to do it; that member becomes the assignee only by taking the package, and nobody is put under an obligation by being named | agreed |
+| D40 | A named member that does not take | replaced by D41 | replaced |
+| D41 | Offering a package | two rounds: the requester names the members it wants, then, if none has taken it once they have all dealt with the offer, the System offers it to every member present; if nobody takes it then, the package fails and the requester alone is told | agreed |
+| D42 | Hearing of packages | only by a message when something changes; nothing about packages is added to what `recv` otherwise returns | agreed |
+| D43 | End of a round | when every member offered has acknowledged the announcement without taking the package, or when the round passes `offer_hard_due`, whichever comes first | agreed |
+| D44 | Priority | a package has no priority: under competition every requester would claim the highest, and how urgent it is belongs in its specification | agreed |
+| D45 | Drop and give back | only the requester drops, with a required reason, in any non-terminal state; the locks go and the assignee is told; the assignee may give a package back to `open` with a note | agreed |
+| D46 | `away` | suspends the promise to keep checking for a declared time: no probe, not offered work, still owes its votes, ended by the member's next call, and after it ends the usual presence rule applies | agreed |
+| D47 | Platform wake-up | a session is woken by a message on ZCode and Antigravity, and not on Codex, where a member cannot read until its current step is over; Codex issue 15723 is open | agreed |
+| D48 | Locks | every lock belongs to a package; the rest of the design is left to be led | agreed |
+| D49 | Progress note | the note lives on a package, not on a member; the assignee writes it with one call that also returns what it was; on an unreachable state nothing moves, and on leaving the handoff becomes the final note of every package held, which return to `open` | agreed |
+| D50 | Warnings | reply overdue, vote overdue, offer overdue, delivery overdue and probe; each is issued once, when its trigger is met, and never repeated; the hard deadline is what ends the waiting | agreed |
+| D51 | Settings do not share | a setting belongs to one thing; the deadlines of an ask, a proposal and a package offer are set apart and none reuses another's value | agreed |
+| D52 | Delivery time | set by the assignee alone when it takes a package, and optional; at the delivery time it is warned once and may set a later time; `delivery_hard_due` after that time, an undelivered package returns to `open` with its locks released and the assignee told | agreed |
+| D53 | The timer | AgentHex runs one background process for each bus, which settles on the clock as a command would; it exists for punctuality and for one code path, no view ever triggers a settling, and nothing is lost when it is not running (replaces D08) | agreed |
+| D54 | Triggers, rules, events, state | a trigger is a command or a passing deadline; a rule decides; an event is an appended fact; a command changes state only through an event; the state is kept in tables and events are not replayed | agreed |
+| D55 | A bus is the unit | creating a bus makes at the same time its directory and store, the System as a member, and the timer; none of them is set up apart from the others | agreed |
+| D56 | AgentHex as a platform | AgentHex is one platform of any number of independent buses; a control panel above the buses lists and creates them, and each bus has its own panel and monitor; the control panel is the owner's alone | agreed |
+| D57 | Form | AgentHex is a local web application: the control panel and each bus's panel are pages served on the machine and opened in a browser | agreed |
+| D58 | Whose clock | each bus keeps its own timer and the platform process settles nothing, so that closing the control panel stops no clock | agreed |
+| D59 | The timer's life | it stops by itself when its bus closes; if it dies otherwise, any call and the control panel bring it back; how it is built is left to be led, and whether a process outlives the call that started it is to be tried on each platform before S1 | agreed |
+| D60 | Registry | AgentHex keeps one registry of its own, under the user's home directory, holding where each bus is and whether it is open or closed, and nothing else; AgentHex may write that directory besides a bus's own | agreed |
+| D61 | How decisions are split | the macro design is settled in discussion with the owner; how it is built is left to whoever builds it, and a question goes to the owner only when it changes what the owner or a member would see, or asks for a trade the owner should weigh | agreed |
+| D62 | Where a bus is made | in a workspace whose path the owner gives on the control panel or picks from those the registry already knows; never apart from a workspace | agreed |
+| D63 | Destroying a bus | only by the owner, from the control panel, only in the `closed` state, with a second confirmation, and removing only what AgentHex made | agreed |
+| D64 | One bus per workspace | a workspace has at most one bus, open or closed; a second one is refused outright | agreed |
+| D65 | Overdue first | a message that is overdue is raised in priority: `recv` returns warnings before other system messages, and those before ordinary mail | agreed |
+
+### 21.2 Led: implementation decisions
+
+Taken on the owner's delegation (D61). Each is built on as if agreed. Any of them can be overturned, and the section that carries it is then changed.
+
+| # | Decision | Section |
+| --- | --- | --- |
+| I01 | The code is laid out after the line trigger, rule, event, state: store, events, settling, rules by subject, thin commands, timer, web, monitor | 18.1 |
+| I02 | Deadlines are rows of one table, with an absolute time, and a settling reads them oldest first | 6.3 |
+| I03 | The timer wakes about once a second, writes nothing when nothing is due, and leaves a mark in the bus directory by which a call can tell whether it is running | 6.4 |
+| I04 | Only a recipient's reply counts as an answer to an ask; for an ask that needs one answer, only the holder's reply settles it | 7.6 |
+| I05 | A member that is `away` receives every message but is never made holder and is not offered a package; an ask or an offer with nobody to go to does not wait | 7.4, 11.5 |
+| I06 | A settled proposal leaves every inbox; members that had not voted are not told | 8.2 |
+| I07 | The seven states of a package, and the commands that move between them, including `wp rework` | 11.2, 14.2 |
+| I08 | Taking a package claims all its paths or none; a conflict fails the take | 12 |
+| I09 | The owner's `close` puts the bus into `closing`; a member that stays can be ejected | 8.9 |
+| I10 | Locks stay through `delivered` and go when the package ends or returns to `open` | 12 |
+| I11 | Making a bus inside a git repository adds its directory to `.git/info/exclude` | 5.3, 8.1 |
+| I12 | A package offered to a member that is being succeeded is offered to the successor instead | 8.8 |
+| I13 | When the holder of an ask is marked unreachable, its hold ends at once | 7.4 |
+| I14 | The owner's commands exist on the panel and in a terminal; a request that would change something carries a token held only by the page AgentHex served | 8.10, 18.4 |
+| I15 | `agenthex` with no command starts the platform and opens the browser; the platform listens on one fixed port on the loopback address | 14.2 |
+| I16 | Every figure is a count of events or of time between two events; advice is worked out when the owner looks and is stored nowhere | 16.3 |
+| I17 | A closing bus accepts no join request, no new proposal and no new package | 8.9 |
+
+### 21.3 Open until the pilot
+
+- Whether directories become lockable (section 12).
+- The initial values of every setting (section 13).
+
+## 22. To confirm before implementation
+
+None of these blocks S1. They are defaults, to be confirmed or changed at any time.
+
+| # | Topic | Default | Status |
+| --- | --- | --- | --- |
+| P01 | Deadlines of a message | the sender may set `--due`; otherwise the default of the kind | proposed |
+| P02 | Bus directory | `.agenthex/` under the workspace | proposed |
+| P03 | Probe deadline | one more declared interval | proposed |
+| P04 | Warning repetition | replaced by D50: once | replaced |
+| P05 | Initial settings | the values in section 13 | proposed |
+| P06 | Cut-over | after the pilot, at a moment chosen by the owner | proposed |
+| P07 | Proposal hard deadline | `vote_hard_due` starts at 60 min | proposed |
+| P08 | Hold time | `ask_hold` starts at 3 min; the owner adjusts it | proposed |
+| P09 | Hard deadline of an ask | `hard_due.question` starts at 15 min | proposed |
+| P10 | Longest `away` | `away_max` starts at 30 min; the owner adjusts it | proposed |
+| P11 | Offer deadlines | `offer_due` starts at 10 min and `offer_hard_due` at 15 min | proposed |
+| P12 | Delivery hard deadline | `delivery_hard_due` starts at 60 min, counted from the delivery time | proposed |
+
+## 23. Changes
+
+### 23.1 From the first draft to revision 2 (2026-11-24)
+
+| First draft | Revision 2 | Why |
+| --- | --- | --- |
+| Name `agentcomm` | AgentHex | the owner wanted a cooler name; earlier candidates were taken or too close to existing projects |
+| A handbook pasted into the first message | a `SKILL.md` that belongs to the tool | the skill is the part agents consume; the tool should ship it |
+| A Python package installed with `uv tool` | one executable on `PATH`; contract first | agents depend on a command, not on a library |
+| No daemon, with an open doubt | no daemon, settled | reminders do not need a process: agents are obliged to poll, and system messages come first |
+| Alerts shown to the owner only | warnings delivered to the agents concerned | agents had no way to learn about them |
+| Thresholds in code | thresholds as owner-only configuration | nobody can know the right values before real use |
+| Ending a session, removal: open | both decided | discussion |
+
+### 23.2 From revision 2 to revision 3 (2026-11-26)
+
+Revision 3 follows two days in which the concepts were gone through one at a time with the owner. It is reorganised to be built from, and it records what changed.
+
+| Revision 2 | Revision 3 | Why |
+| --- | --- | --- |
+| Bus, agent, message as the only terms | a table of terms, with bus, System and AgentHex named apart | the three words each covered two ideas |
+| No daemon | one settling, reached by a command or by a timer | the System came to have a dozen rules that run on time, and with every agent stuck nothing would have advanced them (D53) |
+| Warnings repeated once per period | issued once; the hard deadline ends the waiting | a second warning reaches nobody the first did not, and costs a turn (D50) |
+| Six kinds, fixed stages of a workflow | two kinds, by what the recipient owes; stages are not kinds | kinds drive behaviour, and only what is owed changes it (D21) |
+| Proposals, votes and probes as tables | specialised messages; a vote is a receipt with a verdict | the same for members, and no second copy of the state (D25) |
+| A member that becomes unreachable drops out of a proposal | it still owes its vote; a missing vote waits | nobody agrees by being absent (D27, D29) |
+| No hard deadlines | asks and proposals are withdrawn, package offers and deliveries end | waiting must end somewhere (D30, D34) |
+| An ask with several receivers | one answer or every answer, chosen by the sender; a holder keeps others from the same work | several members working on one ask is waste (D35) |
+| A tag on a message and locks with a purpose | work packages as records, with two rounds of offering, a delivery time and locks that belong to them | work is handed out in packages, and the state of a package was being guessed from messages (D23 to D52) |
+| An on-call record on each member | a progress note on each package | the package already says what is in hand and why its paths are locked (D49) |
+| Warnings and presence without `away` | `away`, capped, and the platforms' wake-up recorded | a long task broke the promise of the interval (D46, D47) |
+| Monitors that infer nothing, and no figures | metrics and advice, worked out by AgentHex and shown to the owner alone | settings should be changed on evidence (D32, D33) |
+| One bus, made by a command | a platform of any number of buses, with a control panel, a registry, and a local web application | the owner opens AgentHex and creates buses from it (D53 to D64) |
+| M1 to M5 | S1 to S5, the core of a bus first | the core is usable on its own, and the platform is now the largest part |

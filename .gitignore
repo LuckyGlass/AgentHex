@@ -1,0 +1,32 @@
+# Local bus state: messages, locks, credentials and the hashed bus key
+.agenthex/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Build output of the single-file command
+build/
+dist/
+
+# Secrets and local material
+*.key
+*.pem
+.env
+.env.*
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
