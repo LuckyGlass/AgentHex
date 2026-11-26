@@ -4,7 +4,7 @@ Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24;
 
 **What is built:** S1, the core of a bus, and S2, work packages and locks, are implemented on the branch `s1-bus-core` and pass their tests; so is the backend of S3: the registry, the clock that settles every open bus, the JSON interface of the pages, and the stopped bus. `tools/demo.py` runs a bus end to end, with a platform of its own. The commands that exist are `create`, `key rotate`, `config`, `close`, `admin eject`, `admin release`, `join`, `send`, `recv`, `ack`, `vote`, `end`, `roster`, `away`, `leave`, `wp`, `lock`, `status`, `log` and `serve`.
 
-**Decided but not built:** the pages of the control panel and of one bus are being finished; the terminal monitor, the figures and advice, and installing AgentHex to start with the machine or at login (S4) are not started.
+**Decided but not built:** the figures and the advice are built (section 16.3), and so is the terminal monitor; the pages of the control panel and of one bus are being finished; installing AgentHex to start with the machine or at login (S4) is not started, and some figures of section 16.3 are still to add (P08).
 
 ## 1. How to read this plan
 
@@ -676,8 +676,8 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | Anyone | `config` | lists the settings |
 | | `log [--tag T] [--after <id>] [--limit <n>]` | the log with receipts; the limit keeps the newest |
 | Owner | `agenthex` | starts the platform and opens the control panel in a browser |
-| | `monitor [--once] [--json] [--show] [--role R] [--package ID]` | the read-only view in the terminal. It prints text, not JSON. Not built. |
-| | `metrics` | the figures and the advice (section 16.3). A read. Not built. |
+| | `monitor [--once] [--json] [--locks] [--show ID] [--role R] [--package ID]` | the read-only view in the terminal. It prints text, not JSON. |
+| | `metrics` | the figures and the advice (section 16.3). A read. |
 
 ## 15. Data model
 
@@ -831,7 +831,7 @@ The control panel and the panels listen on the loopback address only and accept 
 | --- | --- | --- |
 | **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the settling by itself, with no member calling (until S3 a timer started by hand stands in for the platform's clock) | the scripted-member tests cover every rule of sections 6 to 10; the settling test and the timer test pass |
 | **S2 Packages and locks** | packages with every state and command; the two rounds; the delivery time; locks; the progress note; the events the metrics need | the scripted-member tests cover every rule of sections 11 and 12 |
-| **S3 The platform** | built so far: the registry, the clock, the JSON interface, the stopped bus. Remaining: the pages; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
+| **S3 The platform** | built so far: the registry, the clock, the JSON interface, the stopped bus, the figures and the advice, the terminal monitor. Remaining: the pages, being finished; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
 | **S4 Delivery** | `SKILL.md`; the single executable; installing it, set to start with the machine or at login; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
 | **S5 Pilot** | a small real task with two or three platforms, beside the predecessor | the owner is satisfied and chooses the moment to switch |
 
@@ -839,7 +839,7 @@ S1 finished is already usable: members can coordinate by message with membership
 
 Settings are expected to change during and after the pilot; that is what they are for. The pilot also decides whether directories become lockable.
 
-**Where things stand (2026-11-26):** S1 and S2 are built and tested, 355 tests in all. S3 is built as far as its backend; its pages are being finished. S2 was built by a second engineer on the brief `docs/handoff-s2.md`, inside a boundary of four files, and brought in by the first.
+**Where things stand (2026-11-26, late):** S1 and S2 are built and tested; S3 is built but for its pages, which are being finished. Nearly six hundred tests in all. Three engineers worked, each inside a boundary of two files, on the briefs `docs/handoff-s2.md`, `docs/handoff-metrics.md` and `docs/handoff-monitor.md`, and reported in `docs/s2-integration-report.md`, `docs/metrics-integration-report.md` and `docs/monitor-integration-report.md`. Whoever integrated brought each in.
 
 ## 20. Not in scope
 
@@ -1001,6 +1001,14 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I63 | `status` carries the packages that have not ended and the locks | 16.2 |
 | I64 | `log` with a limit keeps the newest messages, shown oldest first | 14.2 |
 | I65 | A command whose rule is not written answers `not_built`, in the contract's own form | 14.1 |
+| I66 | A look changes nothing, whether or not the platform is running: `status`, `log`, `config`, `metrics`, `wp show`, `wp list` and `lock list` are answered from a store opened so that it cannot write, and settle nothing. A `recv` and an applicant's `join --status` are looks on a stopped bus only | 6.2, 6.4 |
+| I67 | The platform's mark is read again while the platform is replacing it: on Windows the file cannot be opened for that moment, and a member's call that met it would have been refused | 6.4 |
+| I68 | The registry is changed under a lock, and never written over when it exists and cannot be read | 5.3 |
+| I69 | Destroying a bus moves its directory aside first, then takes it out of the registry, then removes what was moved aside; a failure between the steps leaves the bus where it was | 8.10 |
+| I70 | The platform keeps one connection for the page's requests and holds up to 128 connections waiting, where the library's five let connections be cut off before they were answered | 16.4 |
+| I71 | A request that is refused has its body read first, so that the refusal is not lost with a connection reset; a `Content-Length` that is not a number, and a path that ends in a slash, are failures in JSON | 16.4 |
+| I72 | An ask that nobody holds records when each receiver was first shown it (`ask.fetched`), for the figures | 7.4 |
+| I73 | The monitor's frame takes what `status` and `log` give, merged; `--wp` is kept as another name for `--package`; warnings and probes are read from the log, where their bodies are | 16.2 |
 
 ### 21.3 Open until the pilot
 
@@ -1010,6 +1018,22 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 ## 22. To confirm before implementation
 
 None of these blocks S1. They are defaults, to be confirmed or changed at any time.
+
+| # | Topic | Default | Status |
+| --- | --- | --- | --- |
+| P01 | Deadlines of a message | the sender may set `--due`; otherwise the default of the kind | proposed |
+| P02 | Bus directory | `.agenthex/` under the workspace | proposed |
+| P03 | Probe deadline | one more declared interval | proposed |
+| P04 | Warning repetition | replaced by D50: a warning is issued once | replaced |
+| P05 | Initial settings | the values in section 13 | proposed |
+| P06 | Cut-over | after the pilot, at a moment chosen by the owner | proposed |
+| P07 | Proposal hard deadline | `vote_hard_due` starts at 60 min | proposed |
+| P08 | Hold time | `ask_hold` starts at 3 min; the owner adjusts it | proposed |
+| P09 | Hard deadline of an ask | `hard_due.question` starts at 15 min | proposed |
+| P10 | Longest `away` | `away_max` starts at 30 min; the owner adjusts it | proposed |
+| P11 | Offer deadlines | `offer_due` starts at 10 min and `offer_hard_due` at 15 min | proposed |
+| P12 | Delivery hard deadline | `delivery_hard_due` starts at 60 min, counted from the delivery time | proposed |
+| P13 | Figures still to add | the separate phases of a reply, lateness by kind, how long withdrawn asks waited, takes by round, and deliveries after a return. A refused reply is not recorded at all, because a call that fails changes nothing (I33). | proposed |
 
 One question was open here, O1, of what keeps time when no member is waiting and no view is open. The owner settled it on 2026-11-26: AgentHex keeps the clock of every open bus (D66).
 

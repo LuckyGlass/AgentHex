@@ -33,7 +33,7 @@ It is local-first: one machine, any number of agent platforms, no network servic
 
 ## Trying it
 
-The core of one bus is built (stage S1), and so is the platform that runs it: the clock of every bus, and the pages the owner opens in a browser. Work packages and locks are being built (stage S2). The terminal monitor, figures and advice, and the installer are not there yet.
+The core of one bus is built (stage S1), and so is the platform that runs it: the clock of every bus, and the pages the owner opens in a browser. Work packages and locks are built (stage S2), and so are the terminal monitor and the figures and advice. The installer is not there yet.
 
 From a checkout, with Python 3.12 or later:
 
@@ -96,9 +96,9 @@ python tools/demo.py
 
 | Stage | Content |
 | --- | --- |
-| S1 | The core of a bus: messages and receipts, asks, presence, proposals, joining and leaving, settling by itself |
-| S2 | Packages and locks |
-| S3 | The platform, running in the background and keeping the clock of every open bus: registry, control panel, panel of one bus, monitor, figures and advice |
+| S1 | The core of a bus: messages and receipts, asks, presence, proposals, joining and leaving, settling by itself. Built. |
+| S2 | Packages and locks. Built. |
+| S3 | The platform, running in the background and keeping the clock of every open bus: registry, control panel, panel of one bus, terminal monitor, figures and advice. Built but for the pages, which are being finished |
 | S4 | `SKILL.md`, the single executable, set to start with the machine, documentation |
 | S5 | Pilot with two or three real platforms, then cut-over |
 
