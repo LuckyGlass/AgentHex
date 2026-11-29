@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="128" height="128" role="img" aria-label="AgentHex">
+  <!-- The mark of the pages: a hexagon with one inside it. The colours are the theme's on a dark
+       page, and darker ones where the page is light. -->
+  <style>
+    .hex { fill: rgba(124, 178, 255, .16); stroke: #7cb2ff; }
+    .hex-in { fill: #7cb2ff; }
+    @media (prefers-color-scheme: light) {
+      .hex { fill: rgba(47, 111, 208, .12); stroke: #2f6fd0; }
+      .hex-in { fill: #2f6fd0; }
+    }
+  </style>
+  <path class="hex" d="M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z" stroke-width="2.4" stroke-linejoin="round"/>
+  <path class="hex-in" d="M16 10.4l4.85 2.8v5.6L16 21.6l-4.85-2.8v-5.6z"/>
+</svg>
