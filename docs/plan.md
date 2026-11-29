@@ -564,6 +564,8 @@ Each round has its own `offer_due` and `offer_hard_due`, counted from the moment
 
 If there is nobody to offer the package to in the System's round, it fails at once (I05).
 
+**The owner's log identifies both rounds (D70).** An invitation in either round carries an `offer` object in `log` and the panel's log API: `type` is `requester` or `system`, `round` is 1 or 2, `state` is `open` or `closed`, and `closed_at` is the recorded closing time in UTC or `null` while open (I80). The first round remains a `report` and the second remains an `offer`; message kinds and receipts do not change. Closing an invitation round does not require a receipt and is distinct from ending the package. Reopening the package creates a new invitation; it does not reopen the old log entry. These fields are absent from member `recv` output.
+
 ### 11.6 A package has no priority
 
 Under competition for the members' time, every requester would soon mark its own package as most urgent, and the field would say nothing. How urgent a package is belongs in its specification and in the words of the requester, and each member judges for itself what to take first. AgentHex orders nothing by urgency (D44).
@@ -678,7 +680,7 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | | `lock add <wp_id> <path>...`, `lock release <wp_id> <path>...`, `lock list` | paths of a package the member holds |
 | | `leave --handoff "..."` | departs |
 | Anyone | `config` | lists the settings |
-| | `log [--tag T] [--after <id>] [--limit <n>]` | the log with receipts; the limit keeps the newest |
+| | `log [--tag T] [--after <id>] [--limit <n>]` | the owner's log with receipts and structured package invitations (section 11.5); the limit keeps the newest; still readable without a credential |
 | Owner | `agenthex` | starts the platform and opens the control panel in a browser |
 | | `monitor [--once] [--json] [--locks] [--show ID] [--role R] [--package ID]` | the read-only view in the terminal. It prints text, not JSON. |
 | | `metrics` | the figures and the advice (section 16.3). A read. |
@@ -725,6 +727,7 @@ The predecessor's monitor and panel carry over (see [the design record](design-c
 - Packages by state: who they are offered to, who holds them, how far they are from their delivery time.
 - Locks, grouped by package.
 - The message flow and the timeline, with system events (join, leave, unreachable, back, replaced) among the messages.
+- The log API identifies package invitations by their requester/System type, round and recorded open/closed state, even when an invitation has no receipt (section 11.5).
 - Warnings issued.
 - The settings.
 
@@ -936,6 +939,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D67 | A stopped bus | while AgentHex is not running a bus is `stopped`: it takes no write from a member or an applicant, `create` is refused, lookups still answer, and `recv` answers without changing anything; `stopped` is not a stored state and is not `closed` | agreed |
 | D68 | Time while stopped | it runs: deadlines are absolute, and when AgentHex starts again the first settling settles whatever ran out meanwhile | agreed |
 | D69 | Busy with work | rename `away` to `busy`: a member is working, typically on a package it has taken, and declares how long it cannot attend to new messages. During that time it is not probed or offered new work; the mark tells peers to avoid interrupting it. This is not a temporary departure or a handoff. The existing duration cap, votes, queued messages and next-call ending rule remain. AgentHex does not automatically eject members. | agreed, 2026-11-29; renames D46 |
+| D70 | Owner invitation log | The owner's log exposes the invitation type, round and recorded closing state for both package-offer rounds, without interpreting message bodies or adding fields to member inboxes. | agreed, 2026-11-29 |
 
 ### 21.2 Led: implementation decisions
 
@@ -1021,6 +1025,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I76 | The bus panel offers an owner release on each displayed lock. It asks for a reason and the exact path as confirmation, then runs `admin release` for that path. | 8.10, 16.4 |
 | I77 | `busy` is the public command and vocabulary, including roster/command JSON, setting `busy_max`, events and figures. Existing SQLite member columns and the stored cap key retain their legacy `away` names so existing buses and a running clock need no schema migration. Settings translate that private key on read/write; figures count both historical `member.away` and new `member.busy` events without rewriting history. | 8.4, 13, 15, 16.3 |
 | I78 | The pages have one theme, as CSS variables: a dark palette in which every text meets its surface at 4.5:1 or better (WCAG 2.2, AA), sans-serif for what is read and monospace for what is typed into a terminal, the card as the only surface, and one tinted pill for a state wherever it appears. A card that can be narrow is asked for its own width before its layout is chosen, because the window's says little about the room it has: the roster puts the profile under the rest, the packages table narrows before it scrolls, and the locks stand beside the packages only when the card holds both. The control panel shows the folder of a workspace on one line and the path above it on the next. Nothing is loaded from elsewhere and no inline style or script is used (I61). | 16.2, 16.4 |
+| I80 | Package invitation entries in CLI `log` and the panel log API add `offer: {type, round, state, closed_at}` only when stored message data identifies an offer round. Types are `requester`/`system`, rounds 1/2, states `open`/`closed`, and `closed_at` is UTC ISO 8601 or null. The view projects existing `offer_round` and `closed_ms` without migrations, writes, body inference, or changes to `recv`. Closure describes this message's round rather than the package's current state, including after a package is reopened. Other internal message data remains private. | 11.5, 14.2, 16.2 |
 
 ### 21.3 Open until the pilot
 

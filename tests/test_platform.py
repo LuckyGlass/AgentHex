@@ -689,6 +689,29 @@ def test_the_log_of_a_bus_answers_what_the_command_line_shows_with_the_receipts(
     assert "第一份报告：正在跑测试" in answer.body.decode("utf-8")  # UTF-8, as the contract says
 
 
+def test_the_log_api_exposes_both_invitation_rounds_and_their_recorded_closure(site: Site, bus: Bus) -> None:
+    add_member(bus, "planner")
+    add_member(bus, "coder")
+    bus.call(
+        "wp", "open", "--as", "planner", "Review the parser",
+        "--spec", "Deliver a review.", "--named", "coder",
+    )
+    first, = site.log(bus).data["messages"]
+    assert first["offer"] == {"type": "requester", "round": 1, "state": "open", "closed_at": None}
+    bus.clock.advance(1)
+    bus.call("ack", "--as", "coder", "--msg-id", first["msg_id"])
+
+    answer = site.log(bus)
+
+    assert answer.status == 200
+    assert answer.data == bus.call("log")
+    closed, opened = answer.data["messages"]
+    assert closed["offer"] == {
+        "type": "requester", "round": 1, "state": "closed", "closed_at": iso(bus.clock.now()),
+    }
+    assert opened["offer"] == {"type": "system", "round": 2, "state": "open", "closed_at": None}
+
+
 def test_the_log_of_a_bus_is_filtered_as_the_command_line_filters_it(site: Site, bus: Bus) -> None:
     add_member(bus, "planner")
     add_member(bus, "coder")
@@ -994,6 +1017,10 @@ def test_reading_the_status_and_the_log_changes_nothing_on_the_bus(site: Site, b
     add_member(bus, "planner")
     add_member(bus, "coder")
     bus.send("planner", "coder", "where do we stand?")
+    bus.call(
+        "wp", "open", "--as", "planner", "Review the parser",
+        "--spec", "Deliver a review.", "--named", "coder",
+    )
     # An open connection keeps the store in WAL mode, with its log beside it: as it is while members are at work.
     store = Store.open(bus.dir, clock=bus.clock)
     try:

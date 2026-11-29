@@ -60,7 +60,9 @@ agenthex recv --as <role>            what you have not acknowledged yet
 agenthex ack --as <role> --msg-id <id>  [--note "..."]   I have dealt with this
 ```
 
-`recv` changes nothing and acknowledges nothing. It returns, in this order: **warnings**, then the System's other messages, then ordinary mail; oldest first in each group. Deal with them in that order.
+`recv` never acknowledges messages automatically. While AgentHex is running, it refreshes your presence, ends any `busy` mark, and may make you the holder of an ask sent to several members that needs one answer. On a stopped bus, `recv` is a pure look and changes nothing.
+
+It returns, in this order: **warnings**, then the System's other messages, then ordinary mail; oldest first in each group. Deal with them in that order.
 
 - **Acknowledge what you have dealt with**, so that the sender knows it was received and it stops coming back. An acknowledgement is a receipt and nothing more: it never means agreement, approval or acceptance.
 - **A `question` owes a reply. A `report` owes nothing.** Answer with `send --reply-to <id>`.

@@ -143,7 +143,7 @@ def log(
     limit: int | None = None,
     msg_id: int | None = None,
 ) -> dict[str, Any]:
-    """The whole log with receipts, for whoever looks. It is a read.
+    """The owner's log with receipts and package invitations (D70). It is a read.
 
     `limit` keeps the newest: the last `limit` messages, shown oldest first, as the
     predecessor's `log` did. `msg_id` asks for one message by its id, and the other
@@ -169,6 +169,17 @@ def log(
     out = []
     for row in store.all(sql, params):
         view = messaging.member_view(store, row)
+        data = json.loads(row["data"]) if row["data"] is not None else {}
+        number = data.get("offer_round") if isinstance(data, dict) else None
+        if type(number) is int and number in (1, 2):
+            # Only the owner's log projects this metadata; recv keeps member_view.
+            # Use this invitation's recorded closure, not the package's current state.
+            view["offer"] = {
+                "type": "requester" if number == 1 else "system",
+                "round": number,
+                "state": "open" if row["closed_ms"] is None else "closed",
+                "closed_at": clockmod.iso(row["closed_ms"]),
+            }
         acks: dict[str, Any] = {}
         for member_id, receipt in store.receipts(int(row["id"])).items():
             who = store.member(member_id)

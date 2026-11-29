@@ -279,6 +279,26 @@ def test_a_mark_whose_beat_is_old_is_no_mark_to_a_command(bus: Bus) -> None:
     assert (code, out["ok"], out["error"]["code"]) == (1, False, NOT_RUNNING)
 
 
+def test_stopped_log_keeps_invitation_metadata_without_settling_its_due_round(bus: Bus) -> None:
+    add_member(bus, "planner", poll_interval_ms=UNBOTHERED)
+    add_member(bus, "coder", poll_interval_ms=UNBOTHERED)
+    bus.call(
+        "wp", "open", "--as", "planner", "Review the parser",
+        "--spec", "Deliver a review.", "--named", "coder",
+    )
+    expected = bus.call("log")
+    bus.clock.advance(16 * MINUTE)
+    before = store_files(bus.dir)
+
+    code, out = call(bus, "log")
+
+    assert code == 0 and out == expected
+    assert out["messages"][0]["offer"] == {
+        "type": "requester", "round": 1, "state": "open", "closed_at": None,
+    }
+    assert unchanged(before, store_files(bus.dir))
+
+
 # ---- the platform is started by nobody's command but the owner's
 
 
