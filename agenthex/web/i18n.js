@@ -229,6 +229,8 @@
       "tl.empty": "No message has been sent on this bus yet. Each sender will have a lane here, with one dot per message.",
       "tl.laneLeft": "{key} (no longer on the bus)",
       "tl.notAckedBy": "not acknowledged by {who}",
+      "tl.acked": "all acknowledged",
+      "tl.pending": "pending ack",
 
       // Waiting
       "wait.title": "Waiting",
@@ -566,6 +568,8 @@
       "tl.empty": "此总线尚未发送过任何消息。有消息后，每位发送者将占据一条泳道，每条消息显示为一个圆点。",
       "tl.laneLeft": "{key}（已离开总线）",
       "tl.notAckedBy": "未签收：{who}",
+      "tl.acked": "全部已签收",
+      "tl.pending": "待签收",
 
       // Waiting
       "wait.title": "等待处理",

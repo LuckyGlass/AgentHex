@@ -2195,13 +2195,21 @@
   function timelineLanes(S) {
     const lanes = [];
     const index = new Map();
+    const counts = new Map();
+    for (const m of S.messages) {
+      counts.set(m.sender, (counts.get(m.sender) || 0) + 1);
+    }
     const add = (key, cls) => {
       if (index.has(key)) return;
       index.set(key, lanes.length);
-      lanes.push({ key, cls });
+      lanes.push({ key, cls, count: counts.get(key) || 0 });
     };
     const members = S.status !== null && Array.isArray(S.status.members) ? S.status.members : [];
-    for (const m of members) add(String(m.role), m.state === "unreachable" ? "unreachable" : "");
+    for (const m of members) {
+      const cls = m.state === "unreachable" ? "unreachable"
+        : (m.busy !== null && typeof m.busy === "object" ? "busy" : "present");
+      add(String(m.role), cls);
+    }
     let system = false;
     for (const m of S.messages) {
       if (m.sender === SYSTEM) system = true;
@@ -2211,11 +2219,63 @@
     return lanes;
   }
 
+  function renderTimelineLegend(messages) {
+    const legend = $("#timeline-legend");
+    if (legend === null) return;
+    show(legend, messages.length > 0);
+    if (messages.length === 0) return;
+
+    const seen = new Set();
+    for (const m of messages) seen.add(m.kind);
+    const kinds = Array.from(seen).sort((a, b) => {
+      const ia = KNOWN_KINDS.indexOf(a);
+      const ib = KNOWN_KINDS.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    let kindsWrap = legend._kinds;
+    if (kindsWrap === undefined) {
+      kindsWrap = legend._kinds = el("div", "tl-kinds");
+      const statesWrap = legend._states = el("div", "tl-states");
+      const acked = el("span", "tl-state-item");
+      const ackedDot = el("span", "tl-sample full");
+      const ackedText = el("span");
+      acked.append(ackedDot, ackedText);
+      const pending = el("span", "tl-state-item");
+      const pendingDot = el("span", "tl-sample");
+      const pendingText = el("span");
+      pending.append(pendingDot, pendingText);
+      statesWrap.append(acked, pending);
+      legend._ackedText = ackedText;
+      legend._pendingText = pendingText;
+      legend.append(kindsWrap, statesWrap);
+    }
+    text(legend._ackedText, t("tl.acked"));
+    text(legend._pendingText, t("tl.pending"));
+
+    sync(kindsWrap, kinds, (k) => k, (k) => {
+      const item = el("span", "tl-key " + kindClass(k));
+      const dot = el("span", "tl-swatch");
+      const label = el("span");
+      item.append(dot, label);
+      item._label = label;
+      return item;
+    }, (item, k) => {
+      text(item._label, I18n.kindLabel(k));
+    });
+  }
+
   function renderTimeline() {
     const S = bus;
     if (S === null) return;
     const wrap = $("#timeline");
     const messages = S.messages;
+    const countNode = $("#timeline-count");
+    if (countNode !== null) text(countNode, String(messages.length));
+    renderTimelineLegend(messages);
     show(wrap, messages.length > 0);
     show($("#timeline-empty"), messages.length === 0);
     text($("#timeline-empty"), S.loaded
@@ -2226,31 +2286,70 @@
     let svg = wrap._svg;
     if (svg === undefined) {
       svg = wrap._svg = svgEl("svg", "tl");
+      svg._bands = svgEl("g");
+      svg._axis = svgEl("line", "axis");
       svg._ticks = svgEl("g");
       svg._lanes = svgEl("g");
+      svg._now = svgEl("g");
+      svg._nowLine = svgEl("line", "now-line");
+      svg._nowCap = svgEl("circle", "now-cap");
+      svg._nowCap.setAttribute("r", "3");
+      svg._now.append(svg._nowLine, svg._nowCap);
       svg._links = svgEl("g");
       svg._dots = svgEl("g");
-      svg.append(svg._ticks, svg._lanes, svg._links, svg._dots);
+      svg.append(svg._bands, svg._axis, svg._ticks, svg._lanes, svg._now, svg._links, svg._dots);
       wrap.append(svg);
     }
     const lanes = timelineLanes(S);
     const laneOf = new Map(lanes.map((lane, i) => [lane.key, i]));
-    const W = 880;
-    const RIGHT = 18;
-    const LANE = 40;
-    const TOP = 26;
+    const W = 920;
+    const RIGHT = 20;
+    const LANE = 44;
+    const TOP = 32;
     const longest = lanes.reduce((n, lane) => Math.max(n, lane.key.length), 0);
-    const LEFT = Math.max(96, Math.min(230, longest * 6.9 + 14));
+    const LEFT = Math.max(128, Math.min(248, longest * 7.2 + 54));
     const now = Date.now();
     const times = messages.map((m) => m.at);
     const first = times.reduce((a, t) => (t !== null && (a === null || t < a)) ? t : a, null);
     const last = times.reduce((a, t) => (t !== null && (a === null || t > a)) ? t : a, null);
     const t0 = first === null ? now - MINUTE : first;
     const t1 = Math.max(now, t0 + MINUTE, (last === null ? t0 : last) + 5000);
-    const x = (t) => LEFT + ((t - t0) / (t1 - t0)) * (W - LEFT - RIGHT);
+    const plotLeft = LEFT + 18;
+    const plotRight = W - RIGHT;
+    const x = (t) => plotLeft + ((t - t0) / (t1 - t0)) * (plotRight - plotLeft);
     const y = (lane) => TOP + lane * LANE + LANE / 2;
-    const H = TOP + lanes.length * LANE + 10;
+    const H = TOP + lanes.length * LANE + 12;
     attr(svg, "viewBox", "0 0 " + W + " " + H);
+
+    // Subtle alternating lane bands for visual scanning across wide spans.
+    sync(svg._bands, lanes, (lane) => lane.key, () => svgEl("rect", "lane-band"), (rect, lane) => {
+      const idx = laneOf.get(lane.key);
+      attr(rect, "x", 6);
+      attr(rect, "y", TOP + idx * LANE + 3);
+      attr(rect, "width", W - 12);
+      attr(rect, "height", LANE - 6);
+      attr(rect, "rx", 7);
+      const cls = idx % 2 === 0 ? "lane-band even" : "lane-band";
+      if (rect._cls !== cls) {
+        rect._cls = cls;
+        rect.setAttribute("class", cls);
+      }
+    });
+
+    // Top axis hairline.
+    attr(svg._axis, "x1", plotLeft);
+    attr(svg._axis, "x2", plotRight);
+    attr(svg._axis, "y1", TOP - 4);
+    attr(svg._axis, "y2", TOP - 4);
+
+    // Current-time marker on the right edge.
+    const nowX = Math.min(plotRight, Math.max(plotLeft, x(now)));
+    attr(svg._nowLine, "x1", nowX.toFixed(1));
+    attr(svg._nowLine, "x2", nowX.toFixed(1));
+    attr(svg._nowLine, "y1", TOP - 4);
+    attr(svg._nowLine, "y2", H - 8);
+    attr(svg._nowCap, "cx", nowX.toFixed(1));
+    attr(svg._nowCap, "cy", TOP - 4);
 
     const span = t1 - t0;
     const step = TICK_STEPS.find((s) => span / s <= 6) || TICK_STEPS[TICK_STEPS.length - 1];
@@ -2260,10 +2359,9 @@
     sync(svg._ticks, ticks, (t) => t, makeTick, (g, t) => updateTick(g, t, x(t), TOP, H, step, otherDay));
 
     sync(svg._lanes, lanes, (lane) => lane.key, makeLane,
-      (g, lane) => updateLane(g, lane, LEFT, W - RIGHT, y(laneOf.get(lane.key))));
+      (g, lane) => updateLane(g, lane, LEFT, plotLeft, plotRight, y(laneOf.get(lane.key))));
 
-    // Where each dot goes. Messages sent in the same instant would fall on one spot: they are
-    // stacked three high and then spread a little to the right.
+    // Where each dot goes. Messages sent in the same instant are stacked three high and spread right.
     const spot = new Map();
     const cluster = new Map();
     for (const m of messages) {
@@ -2272,13 +2370,14 @@
       let px = x(m.at === null ? t0 : m.at);
       let py = y(lane);
       const c = cluster.get(m.sender);
-      if (c !== undefined && px - c.x < 7) {
+      if (c !== undefined && px - c.x < 9.5) {
         c.n += 1;
-        px = c.x + Math.floor((c.n - 1) / 3) * 7;
-        py += [0, -7, 7][(c.n - 1) % 3];
+        px = c.x + Math.floor((c.n - 1) / 3) * 9.5;
+        py += [0, -9, 9][(c.n - 1) % 3];
       } else {
         cluster.set(m.sender, { x: px, n: 1 });
       }
+      px = Math.min(plotRight - 4, px);
       spot.set(m.msg_id, { x: px, y: py });
     }
 
@@ -2288,14 +2387,23 @@
       if (m.reply_to === null) continue;
       const from = spot.get(m.reply_to);
       const to = spot.get(m.msg_id);
-      if (from !== undefined && to !== undefined) links.push({ id: m.msg_id, from, to });
+      if (from !== undefined && to !== undefined) {
+        links.push({ id: m.msg_id, fromId: m.reply_to, toId: m.msg_id, from, to });
+      }
     }
+    const openId = S.drawer.id;
     sync(svg._links, links, (link) => link.id, () => svgEl("path", "link"), (path, link) => {
-      const mid = (link.from.x + link.to.x) / 2;
+      const dx = Math.max(22, Math.abs(link.to.x - link.from.x) * 0.5);
       attr(path, "d", "M" + link.from.x.toFixed(1) + "," + link.from.y.toFixed(1)
-        + " C" + mid.toFixed(1) + "," + link.from.y.toFixed(1)
-        + " " + mid.toFixed(1) + "," + link.to.y.toFixed(1)
+        + " C" + (link.from.x + dx).toFixed(1) + "," + link.from.y.toFixed(1)
+        + " " + (link.to.x - dx).toFixed(1) + "," + link.to.y.toFixed(1)
         + " " + link.to.x.toFixed(1) + "," + link.to.y.toFixed(1));
+      const hl = openId !== null && (link.fromId === openId || link.toId === openId);
+      const cls = hl ? "link hl" : "link";
+      if (path._cls !== cls) {
+        path._cls = cls;
+        path.setAttribute("class", cls);
+      }
     });
 
     sync(svg._dots, messages.filter((m) => spot.has(m.msg_id)), (m) => m.msg_id, makeDot,
@@ -2314,10 +2422,10 @@
     const [line, label] = g.children;
     attr(line, "x1", px.toFixed(1));
     attr(line, "x2", px.toFixed(1));
-    attr(line, "y1", TOP - 8);
-    attr(line, "y2", H - 10);
+    attr(line, "y1", TOP - 4);
+    attr(line, "y2", H - 8);
     attr(label, "x", px.toFixed(1));
-    attr(label, "y", 14);
+    attr(label, "y", 16);
     const d = new Date(t);
     const clock = pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (step < MINUTE ? ":" + pad2(d.getSeconds()) : "");
     text(label, step >= MINUTE && otherDay ? I18n.fmtDateShort(d) + " " + clock : clock);
@@ -2326,37 +2434,54 @@
 
   function makeLane() {
     const g = svgEl("g");
+    const line = svgEl("line", "lane");
+    const statusDot = svgEl("circle", "lane-dot");
+    statusDot.setAttribute("r", "3.2");
     const label = svgEl("text", "lane-label");
-    label.setAttribute("text-anchor", "end");
-    g.append(svgEl("line", "lane"), label);
+    label.setAttribute("text-anchor", "start");
+    const count = svgEl("text", "lane-n");
+    count.setAttribute("text-anchor", "end");
+    g.append(line, statusDot, label, count);
     return g;
   }
 
-  function updateLane(g, lane, left, right, py) {
-    const [line, label] = g.children;
-    attr(line, "x1", left);
-    attr(line, "x2", right);
+  function updateLane(g, lane, left, plotLeft, plotRight, py) {
+    const [line, statusDot, label, count] = g.children;
+    attr(line, "x1", plotLeft);
+    attr(line, "x2", plotRight);
     attr(line, "y1", py);
     attr(line, "y2", py);
+    attr(statusDot, "cx", 19);
+    attr(statusDot, "cy", py);
+    const dotCls = ("lane-dot " + lane.cls).trim();
+    if (statusDot._name !== dotCls) {
+      statusDot._name = dotCls;
+      statusDot.setAttribute("class", dotCls);
+    }
     const name = ("lane-label " + lane.cls).trim();
     if (label._name !== name) {
       label._name = name;
       label.setAttribute("class", name);
     }
-    attr(label, "x", left - 8);
+    attr(label, "x", 29);
     attr(label, "y", py + 4);
-    text(label, lane.key.length > 22 ? lane.key.slice(0, 21) + "\u2026" : lane.key);
+    text(label, lane.key.length > 20 ? lane.key.slice(0, 19) + "\u2026" : lane.key);
     attr(label, "title", lane.cls === "left" ? t("tl.laneLeft", { key: lane.key }) : lane.key);
+    attr(count, "x", left - 2);
+    attr(count, "y", py + 4);
+    text(count, lane.count > 0 ? String(lane.count) : "");
   }
 
   function makeDot(m) {
     const g = svgEl("g");
     const title = svgEl("title");
+    const ring = svgEl("circle", "ring");
+    ring.setAttribute("r", "8.5");
     const dot = svgEl("circle", "dot");
-    dot.setAttribute("r", "4.2");
+    dot.setAttribute("r", "4.8");
     const hit = svgEl("circle", "hit");
-    hit.setAttribute("r", "9");
-    g.append(title, dot, hit);
+    hit.setAttribute("r", "11");
+    g.append(title, ring, dot, hit);
     g.addEventListener("click", () => {
       if (bus !== null) openMessage(m.msg_id);
     });
@@ -2365,16 +2490,22 @@
 
   function updateDot(g, m, p) {
     const S = bus;
-    const [title, dot, hit] = g.children;
+    const [title, ring, dot, hit] = g.children;
     const waiting = m.recipients.filter((who) => !(m.acks[who] !== null && typeof m.acks[who] === "object"));
+    const isSel = S.drawer.id === m.msg_id;
     // Filled once every recipient has acknowledged; hollow while one has not.
     const name = "dot " + kindClass(m.kind) + (waiting.length === 0 ? " full" : "")
-      + (S.drawer.id === m.msg_id ? " sel" : "");
+      + (isSel ? " sel" : "");
     if (dot._name !== name) {
       dot._name = name;
       dot.setAttribute("class", name);
     }
-    for (const circle of [dot, hit]) {
+    const ringName = "ring " + kindClass(m.kind) + (isSel ? " on" : "");
+    if (ring._name !== ringName) {
+      ring._name = ringName;
+      ring.setAttribute("class", ringName);
+    }
+    for (const circle of [ring, dot, hit]) {
       attr(circle, "cx", p.x.toFixed(1));
       attr(circle, "cy", p.y.toFixed(1));
     }

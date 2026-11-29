@@ -2,11 +2,11 @@
   <!-- The mark of the pages: a hexagon with one inside it. The colours are the theme's on a dark
        page, and darker ones where the page is light. -->
   <style>
-    .hex { fill: rgba(124, 178, 255, .16); stroke: #7cb2ff; }
-    .hex-in { fill: #7cb2ff; }
+    .hex { fill: rgba(96, 165, 250, .14); stroke: #60a5fa; }
+    .hex-in { fill: #60a5fa; }
     @media (prefers-color-scheme: light) {
-      .hex { fill: rgba(47, 111, 208, .12); stroke: #2f6fd0; }
-      .hex-in { fill: #2f6fd0; }
+      .hex { fill: rgba(37, 99, 235, .12); stroke: #2563eb; }
+      .hex-in { fill: #2563eb; }
     }
   </style>
   <path class="hex" d="M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z" stroke-width="2.4" stroke-linejoin="round"/>
