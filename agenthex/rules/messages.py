@@ -307,7 +307,7 @@ def _live(store: Store, member_id: int) -> bool:
     return row is not None and row["state"] in LIVE_STATES
 
 
-def _away(actor: sqlite3.Row, now: int) -> bool:
+def _busy(actor: sqlite3.Row, now: int) -> bool:
     until = actor["away_until_ms"]
     return until is not None and int(until) > now
 
@@ -356,10 +356,10 @@ def recv(
         + ("" if limit is None else " LIMIT ?"),
         (me, me, me, after, after) if limit is None else (me, me, me, after, after, limit),
     )
-    if _away(actor, now):
-        # A member that is away is never made holder, and is not returned such an ask
-        # (I05). Its next call ends the away first (plan 8.4), so a member is hardly
-        # ever away here: this keeps the rule where the rule is.
+    if _busy(actor, now):
+        # A member that is busy is never made holder, and is not returned such an ask
+        # (I05). Its next call ends the busy first (plan 8.4), so a member is hardly
+        # ever busy here: this keeps the rule where the rule is.
         rows = [row for row in rows if not _free_ask(row)]
     if hold:
         for row in rows:

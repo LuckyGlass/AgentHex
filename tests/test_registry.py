@@ -184,6 +184,30 @@ def test_refresh_leaves_the_registry_alone_when_nothing_changed(bus: Bus) -> Non
     assert registry.registry_path().read_bytes() == before
 
 
+def test_refresh_keeps_a_registration_made_during_the_initial_scan(
+    bus: Bus, clock: ManualClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus.call("close")
+    other_workspace = tmp_path / "other"
+    other_workspace.mkdir()
+    read_state = registry.read_state
+
+    def register_during_scan(bus_dir: Path) -> str | None:
+        monkeypatch.setattr(registry, "read_state", read_state)
+        Bus(clock, other_workspace)
+        return read_state(bus_dir)
+
+    monkeypatch.setattr(registry, "read_state", register_during_scan)
+
+    current = registry.refresh()
+
+    assert [(entry["workspace"], entry["state"]) for entry in current] == [
+        (str(bus.workspace.resolve()), "closed"),
+        (str(other_workspace.resolve()), "open"),
+    ]
+    assert registry.load()["buses"] == current
+
+
 def test_refresh_forgets_a_bus_whose_directory_was_deleted(
     bus: Bus, clock: ManualClock, tmp_path: Path
 ) -> None:

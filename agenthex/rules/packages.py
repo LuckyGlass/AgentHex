@@ -144,7 +144,7 @@ def _require_text(value: str, field: str) -> None:
         raise BadArgument(f"{field} must not be blank.")
 
 
-def _away(member: sqlite3.Row, now: int) -> bool:
+def _busy(member: sqlite3.Row, now: int) -> bool:
     return member["away_until_ms"] is not None and member["away_until_ms"] > now
 
 
@@ -194,7 +194,7 @@ def create(
 
     With names the package starts in round one, with a `report` from the requester.
     With no names it starts in round two, with an `offer` from the System. Members
-    who are `away` can hear that it was made without owing a receipt for the round.
+    who are `busy` can hear that it was made without owing a receipt for the round.
 
     With `take`, the maker takes the package in the same call, as `take` would.
 
@@ -245,7 +245,7 @@ def create(
 
     row = _get(store, wp_id)
     round_members = named_members if named else members
-    informed = [member["id"] for member in round_members if not named or _away(member, now)]
+    informed = [member["id"] for member in round_members if not named or _busy(member, now)]
     if informed:
         _tell(
             store, now, wp_id, informed, f"Package {wp_id} was made: {title}.", sender=requester,
@@ -486,7 +486,7 @@ def _offer_message(store: Store, row: sqlite3.Row) -> sqlite3.Row | None:
 
 def _start_round(store: Store, now: int, row: sqlite3.Row, members: list[sqlite3.Row]) -> list[str]:
     wp_id, number = row["id"], row["round"]
-    eligible = [member for member in members if not _away(member, now)]
+    eligible = [member for member in members if not _busy(member, now)]
     if not eligible:
         if number == 1:
             _open_to_all(store, now, wp_id)
@@ -722,7 +722,7 @@ def offer_hard_due(store: Store, now: int, ref: str) -> None:
     """A round ended with nobody taking the package. `ref` is `<package>:<round>`.
 
     After round one the package becomes `open`: round two starts, and the System
-    posts an `offer` to every present member that is not `away`. After round two the
+    posts an `offer` to every present member that is not `busy`. After round two the
     package `failed`: it is ended, and the requester alone is told (D41). When there
     is nobody to offer it to, the package fails at once (I05).
     """

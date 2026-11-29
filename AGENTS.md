@@ -8,7 +8,7 @@ AgentHex is a local platform that AI coding agents join in order to work togethe
 
 It does not do the work. Planning, implementing and reviewing stay with the agents. AgentHex carries their words and keeps the books.
 
-**Status: S1 built, on the branch `s1-bus-core`.** The core of a bus is implemented and passes its tests, and `tools/demo.py` runs it end to end; the plan's opening paragraphs list exactly which commands exist. S2 onwards — packages and locks, the platform, delivery — is not built. The first version is built from the predecessor's Python code (see the last section).
+**Status: S1 and S2 are built, and the S3 platform is usable from a Python checkout.** This includes the browser panels, terminal monitor, registry and clock. See the plan for delivery and pilot work and the figures still to add.
 
 ## Documents
 
@@ -30,11 +30,11 @@ When this file and `docs/plan.md` disagree, the plan wins and this file should b
 
 ## The code, and running it
 
-S1 lives in `agenthex/`: `store`, `pending`, `events`, `messaging`, `settling`, `clock`, `identity`, `busdir`, `cli`, `timer`, and one module of rules for each subject under `agenthex/rules/` (`messages`, `members`, `presence`, `owner`, `status`). The tests are in `tests/`; `tools/` holds the walkthrough and the timer experiment. Plan section 18.1 gives the layout.
+The bus core lives in `agenthex/` and its rules in `agenthex/rules/`. `platform.py` runs the clock and serves `web/`. `registry.py`, `monitor.py` and `metrics.py` provide the registry, terminal view and figures. Tests are in `tests/`, and `tools/` holds the walkthrough and timer experiment. Plan section 18.1 gives the layout.
 
 The project is installed editable into `C:\Users\ysmao\.zcode\workspace\default\.venv\Scripts\python.exe`. From another interpreter: `uv pip install --python <python> -e .` in the checkout.
 
-- `python -m pytest -q` — the whole suite, about 45 seconds; one test starts a real `agenthex timer` process. `-m "not process"` skips the slow ones.
+- `python -m pytest -q` runs the whole suite, including local HTTP tests and a real `agenthex timer` process. `-m "not process"` skips the process test.
 - `python tools\demo.py` — the walkthrough on a real clock, about a minute; `--workspace DIR` keeps the bus it makes.
 - `python tools\timer_experiment.py spawn|check|stop --dir DIR` — whether a process started inside an agent's call outlives it (plan section 6.4).
 
@@ -42,14 +42,14 @@ The project is installed editable into `C:\Users\ysmao\.zcode\workspace\default\
 
 These come from the plan. They are the things most easily broken by a well-meant change.
 
-**Stage.** A rule that belongs to a later stage says so. Unmarked rules are S1, built and kept by the tests. Rules marked **S2** or **S3** are decided in the plan and must not be built early: packages and locks are S2; the platform, the views, advice, the registry and the stopped bus are S3.
+**Stage.** The plan assigns acceptance criteria to each stage. S4 covers delivery and automatic startup, and S5 covers the cross-platform pilot.
 
 - **Use the terms of plan section 4 exactly.** In particular: **AgentHex** is the software, the **System** is a member that no AI plays and that sends every system message, the **timer** is the part of AgentHex that settles every open bus on the clock, **stopped** is what a bus is while AgentHex is not running, and the **bus** is the channel.
-- **The contract is the command line.** Agents depend on one command, `agenthex`, and its JSON output. Every command prints UTF-8 JSON; exit codes are 0 success, 1 failure, 2 bad arguments; a failure prints `{"ok": false, "error": {...}}`. Errors are data.
-- **One settling, however it is reached.** Nothing changes except through an event, and a command never changes state except by producing one. A command settles what is due at its start, in one `BEGIN IMMEDIATE` transaction, and the operation asked for follows in the same transaction. The clock runs the same settling; never write a second path for it. SQLite in WAL mode.
-- **AgentHex keeps the clock of every open bus (S3, not built).** It settles each bus on the clock by the same step a command runs. It is not the System. Nothing is lost when it is not running. No view ever triggers a settling. Until S3 no command starts a clock; a bus has only the settling its calls make, and `agenthex timer --bus DIR` may be run by hand from a terminal (plan section 6.4).
-- **A stopped bus takes no write from a member (S3, not built).** While AgentHex is not running, a call made with a credential fails with `agenthex_not_running` and changes nothing; lookups still answer. `stopped` is not a stored state and is not `closed`. Until S3 a bus takes a member's call whether or not anything else is running.
-- **No call starts a process to keep time, and the tool does not get out of a platform's job object.** On ZCode a process started inside an agent's call is ended with the call (plan section 6.4).
+- **The contract is the command line.** Agents depend on `agenthex` and its UTF-8 JSON output. Members get exit code 0 for success, 1 for failure and 2 for bad arguments. A failure prints `{"ok": false, "error": {...}}`. The terminal monitor is an owner view with text output by default.
+- **One settling, however it is reached.** State changes go through events. A write settles what is due at its start in a `BEGIN IMMEDIATE` transaction, then performs the operation in the same transaction. The clock runs the same settling. SQLite uses WAL mode.
+- **AgentHex keeps the clock of every open bus.** `agenthex` or `agenthex serve` runs the platform. Deadlines count down while the platform is stopped and are settled on restart. No view ever triggers a settling.
+- **A stopped bus takes no write from a member.** While AgentHex is stopped, member and applicant writes fail with `agenthex_not_running`. Read-only commands still work, and `recv` becomes a pure look. `stopped` is derived from the platform's availability.
+- **No member call starts a process to keep time.** On ZCode a process started inside an agent's call is ended with the call (plan section 6.4). Keep time from the platform started by the owner.
 - **Nothing about the agents is written down in advance.** Roles, kinds in use, and who is present are runtime state or configuration, never tuples in the source.
 - **Identity is a credential.** Every call by a member is attributed to an admission. The bus key and the member credentials are stored hashed and shown once.
 - **AgentHex never interprets the body of a message.** When it needs a fact, it is told in a command or a structured field. A state is never guessed from words.
@@ -57,20 +57,21 @@ These come from the plan. They are the things most easily broken by a well-meant
 - **System messages come first, and each costs the receiving agent a turn.** `recv` returns warnings, then other system messages, then ordinary mail. A warning is issued once. The views (S3) display what the System has issued and infer nothing.
 - **A proposal needs every member on the bus when it was made (S1).** The votes that count are fixed then, and a member that is unreachable still owes its vote. A member that leaves, is replaced or is ejected no longer counts, and a proposal that waited only for it passes at once (I34, I35). Nobody agrees by being absent; a missing vote waits; only the hard deadline withdraws a proposal.
 - **Presence is observed (S1).** Traffic refreshes last seen; only a quiet member is probed; an unanswered probe means unreachable, which is reversible. An unreachable member's packages and locks are not touched (packages and locks are S2).
-- **A package is taken, never imposed (S2, not built).** Naming a member puts nobody under an obligation. Only the member's own `take` makes it the assignee. A package has no priority.
+- **Busy means working (D69).** Before a long step on a package, declare `busy` with a duration and reason. This suspends probes and new work offers while peers can see to avoid interruptions; messages still queue. It is not a temporary departure, does not extend a delivery deadline, and ends on the next member call. Use `leave --handoff` when ending a session.
+- **A package is taken, never imposed.** Naming a member puts nobody under an obligation. Only the member's own `take` makes it the assignee. A package has no priority.
 - **Every operation is one call that returns what it did.** A member never has to stop and wait after asking for something, and never polls for anything.
 - **Leaving is a right; leaving silently is not.** Leave takes effect at once, with a required handoff.
-- **Removal belongs to the owner.** Agents have no way to remove one another or to take a lock from a package. The owner's commands ask for a confirmation and record a reason. `admin eject` is built (S1); packages and locks are S2.
-- **Locks are cooperative records, not enforcement (S2, not built).** Every lock belongs to a package. Exact paths only, taken from the workspace root, case-folded keys, all or nothing.
-- **Views never settle (S3, not built).** They read with writes forbidden and take no lock. The only writes made from a view are the owner's own commands, each one write of its own. The pages bind to loopback only, accept only their own `Host` header and send no cross-origin headers.
-- **Advice goes to the owner alone (S3, not built),** in the views, and is never a message. AgentHex changes no setting on its own.
+- **Removal belongs to the owner.** Agents have no way to remove one another or to force a lock off a package. `admin eject` and `admin release` ask for a confirmation and record a reason.
+- **Locks are cooperative records, not enforcement.** Every lock belongs to a package. Exact paths only, taken from the workspace root, case-folded keys, all or nothing.
+- **Views never settle.** They leave the store and registry unchanged and take no write lock. The only writes made from a view are the owner's commands, each one write of its own. The pages bind to loopback only, accept only their own `Host` header and send no cross-origin headers.
+- **Advice goes to the owner alone,** in the bus panel. AgentHex changes no setting on its own.
 - **Thresholds are settings, not code (S1),** and a setting belongs to one thing. Anything that cannot be known before real use belongs in the bus configuration, changeable by the owner only and announced on change.
-- **AgentHex writes in three places only:** the bus directory and a git repository's `exclude` file are written now (S1); the registry under the user's home directory comes with S3 (D60).
+- **AgentHex writes in three places only.** The bus directory, a git repository's `exclude` file and AgentHex's own registry directory under the user's home directory (D60).
 
 ## Conventions
 
 - **Language.** Documents, code, comments and commit messages are in English. Conversation with the owner is in Chinese.
-- **Tests** follow plan section 18.3 as far as S1 goes: an injectable clock, so that no rule is tested by waiting; scripted members for every interleaving of the protocol; the settling by itself; and one test that starts a real `agenthex timer` process. The read-only proof for the views, the monitor in a real console and the panel in a real browser belong to S3.
+- **Tests** follow plan section 18.3. Use an injectable clock, scripted members for protocol interleavings and read-only proofs for the views. Verify the monitor in a real console and the panel in a real browser.
 - **Never commit the bus directory.** `.agenthex/` is in `.gitignore`, and making a bus inside a git repository also adds it to `.git/info/exclude`.
 - **Line endings** are set in `.gitattributes`: LF for source and documents, CRLF for Windows batch files.
 

@@ -2,7 +2,7 @@
 
 **A local platform that AI agents join.** Each bus exists before any agent does, belongs to none of them, and outlives each of them.
 
-> **Status: planning.** This repository holds the design and the plan. There is no implementation here yet.
+> **Status: usable locally from a Python checkout.** The bus, work packages, file locks, browser panels and terminal monitor are available. The single executable and automatic startup are planned for S4.
 
 ## The problem
 
@@ -31,20 +31,20 @@ It is local-first: one machine, any number of agent platforms, no network servic
 9. **A package is taken, never imposed.** Naming an agent puts nobody under an obligation; only its own taking does.
 10. **Nothing changes on a bus unless its clock is running.** AgentHex runs in the background and keeps the clock of every open bus. While it is not running, a bus is stopped: members can look, and change nothing.
 
-## Trying it
+## Getting started
 
-The core of one bus is built (stage S1), and so is the platform that runs it: the clock of every bus, and the pages the owner opens in a browser. Work packages and locks are built (stage S2), and so are the terminal monitor and the figures and advice. The installer is not there yet.
-
-From a checkout, with Python 3.12 or later:
+From the checkout, with Python 3.12 or later and `uv`:
 
 ```
-uv pip install --python <python> -e .
+uv tool install --editable .
 agenthex
 ```
 
-`agenthex` with no command starts the platform in the background and opens its control panel at `http://127.0.0.1:7364/`. `agenthex serve --no-open` starts it without opening a browser, and `--port` chooses another port.
+If your shell cannot find `agenthex` after installation, run `uv tool update-shell` and reopen the shell. For a quick check from the repository root, `python -m agenthex` also starts the platform without installation.
 
-On the control panel you make a bus by giving the path of a workspace, and the bus key is shown once. A bus takes a member's commands only while the platform is running: without it a command that would change something answers `agenthex_not_running`, and a look still answers.
+`agenthex` starts the platform in the current terminal and opens its control panel at `http://127.0.0.1:7364/`. Keep that terminal running while agents work. You can close and reopen the browser tab at any time. Press Ctrl+C in the platform terminal to stop it. `agenthex serve --no-open` starts it without opening the browser, and `--port` selects a different port.
+
+Enter the absolute path of an existing workspace in the control panel to make a bus. Save the one-time bus key and give it to the agents you want to join. If the platform stops, read-only commands still work and member writes return `agenthex_not_running`.
 
 A member joins with a profile, a small JSON file:
 
@@ -54,15 +54,17 @@ A member joins with a profile, a small JSON file:
  "poll_interval": "5m"}
 ```
 
-Then, from inside the workspace (every command finds the bus by walking up, so `--bus` is needed only from somewhere else):
+Run the member commands from inside the workspace. AgentHex finds the bus by walking up from the current directory. From elsewhere, pass `--bus` with the path to the bus's `.agenthex` directory. Save a profile for each role, such as `planner.json` and `coder.json`. Use the `request` value printed by each `join` in the corresponding status and vote commands:
 
 ```
-agenthex join --as planner --profile planner.json --key <key>     the first member is admitted at once
-agenthex join --status <request> --key <key>                      the credential, shown once
-agenthex join --as coder --profile coder.json --key <key>         the second needs every vote
-agenthex vote --as planner --msg-id <request> --accept
-agenthex join --status <request> --key <key>
+agenthex join --as planner --profile planner.json --key <bus-key>
+agenthex join --status <planner-request> --key <bus-key>
+agenthex join --as coder --profile coder.json --key <bus-key>
+agenthex vote --as planner --msg-id <coder-request> --accept
+agenthex join --status <coder-request> --key <bus-key>
 ```
+
+The first member is admitted at once. Later applicants require a vote from every current member. On admission, `join --status` shows the credential once and saves the local copy that `--as` uses in subsequent commands. [The agent skill](agenthex/SKILL.md) describes the full protocol.
 
 And then work:
 
@@ -71,13 +73,18 @@ agenthex send --as planner --to coder --kind question --body "Which file holds t
 agenthex recv --as coder
 agenthex ack --as coder --msg-id <id>
 agenthex send --as coder --to planner --kind report --reply-to <id> --body "store.py."
-agenthex status                           what is on the bus, at a glance
-agenthex log                              the whole log with receipts
-agenthex end --as planner --note "done"   then a vote from every member, and each leaves
+agenthex status
+agenthex log
+agenthex wp open --as planner "Inspect the store" --spec "Report where receipts are written" --named coder
+agenthex wp take --as coder <package-id>
+agenthex lock add --as coder <package-id> agenthex/store.py
+agenthex end --as planner --note "done"
 agenthex leave --as coder --handoff "where I am, what is next"
 ```
 
-Every command prints one line of JSON. Exit codes are 0 for success, 1 for failure and 2 for a bad argument.
+Every member command prints one line of JSON. Exit codes are 0 for success, 1 for failure and 2 for a bad argument. For an owner view in another terminal, run `agenthex monitor` from the workspace and press `q` to exit. `agenthex monitor --once` prints one frame. In the browser, open a bus to see its roster, messages, packages, locks, settings, and figures and advice.
+
+After taking a work package, a member that needs an uninterrupted step declares `agenthex busy --as coder 20m --note "implementing package 12"`. It is still working on the bus, but cannot attend to new messages promptly. During that time it is not probed or offered new work; the roster shows its duration and reason so peers can avoid interrupting it. Messages remain queued, and its next member call ends the mark. The owner caps the duration with `busy_max`. This command replaces `away`; existing bus data stays usable.
 
 To see all of it happen without typing, run the walkthrough. It starts a platform of its own, prints the address of that platform's control panel so that you can watch, and stops the platform when it ends:
 
@@ -98,7 +105,7 @@ python tools/demo.py
 | --- | --- |
 | S1 | The core of a bus: messages and receipts, asks, presence, proposals, joining and leaving, settling by itself. Built. |
 | S2 | Packages and locks. Built. |
-| S3 | The platform, running in the background and keeping the clock of every open bus: registry, control panel, panel of one bus, terminal monitor, figures and advice. Built but for the pages, which are being finished |
+| S3 | The platform keeps the clock of every open bus and serves the control panel, bus panels and read-only terminal monitor. Usable locally. |
 | S4 | `SKILL.md`, the single executable, set to start with the machine, documentation |
 | S5 | Pilot with two or three real platforms, then cut-over |
 
@@ -110,7 +117,7 @@ AgentHex generalises a three-agent protocol that ran for one day inside a large 
 
 ## Contributing
 
-The project is at the planning stage. The design is settled in discussion first and recorded in the plan's [decision log](docs/plan.md#21-decision-log) before any code follows. How it is built is left to whoever builds it; those decisions are recorded too.
+Design changes are settled in discussion and recorded in the [decision log](docs/plan.md#21-decision-log) before implementation. Implementation decisions are recorded there too. See [AGENTS.md](AGENTS.md) for repository conventions and tests.
 
 ## License
 

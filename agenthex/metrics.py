@@ -269,10 +269,10 @@ def _presence(store: Store, detail: str) -> dict[str, int]:
                )) AS probes_answered,
                COUNT(*) FILTER (WHERE kind = 'member.unreachable') AS unreachable,
                COUNT(*) FILTER (WHERE kind = 'member.back') AS came_back,
-               COUNT(*) FILTER (WHERE kind = 'member.away') AS away_declared,
-               COUNT(*) FILTER (WHERE kind = 'member.away' AND json_extract({detail}, '$.capped') = 1)
-                   AS away_cut_to_cap
-        FROM events WHERE kind IN ('probe.sent', 'member.unreachable', 'member.back', 'member.away')
+               COUNT(*) FILTER (WHERE kind IN ('member.busy', 'member.away')) AS busy_declared,
+               COUNT(*) FILTER (WHERE kind IN ('member.busy', 'member.away') AND json_extract({detail}, '$.capped') = 1)
+                   AS busy_cut_to_cap
+        FROM events WHERE kind IN ('probe.sent', 'member.unreachable', 'member.back', 'member.busy', 'member.away')
     """)
     assert row is not None
     return dict(row)
@@ -306,7 +306,7 @@ def figures(store: Store, now: int) -> dict[str, Any]:
                       "made_to_taken": <spread>, "taken_to_delivered": <spread>},
          "locks": {"packages": [{"wp_id": 7, "files": 12, "folder_share": 0.75}]},
          "presence": {"probes": 4, "probes_answered": 3, "unreachable": 2,
-                      "came_back": 2, "away_declared": 5, "away_cut_to_cap": 1},
+                      "came_back": 2, "busy_declared": 5, "busy_cut_to_cap": 1},
          "warnings": {"reply_overdue": 1, "vote_overdue": 0,
                       "offer_overdue": 2, "delivery_overdue": 2}}
 
@@ -489,8 +489,8 @@ def _advice(store: Store) -> list[dict[str, Any]]:
         "unreachable", "came_back", "times a member was marked unreachable", "ended with the member returning",
     )
     consider(
-        "away_max", "too_small", short, presence,
-        "away_declared", "away_cut_to_cap", "away declarations", "were cut to the cap",
+        "busy_max", "too_small", short, presence,
+        "busy_declared", "busy_cut_to_cap", "busy declarations", "were cut to the cap",
     )
 
     line = config["advice.folder_share"]

@@ -463,11 +463,11 @@ def _collect_attention(
             quiet = _fmt_duration_ms(member.get("quiet_for_ms", 0))
             items.append(("red", "! unreach", f"{role} is unreachable (quiet {quiet})"))
         elif state == "present":
-            away = member.get("away")
-            away_until = _parse_iso_ms(away.get("until")) if isinstance(away, dict) else None
+            busy = member.get("busy")
+            busy_until = _parse_iso_ms(busy.get("until")) if isinstance(busy, dict) else None
             quiet_ms = int(member.get("quiet_for_ms", 0))
             interval_ms = int(member.get("poll_interval_ms", 0))
-            if (away_until is None or away_until <= now_ms) and interval_ms > 0 and quiet_ms > interval_ms:
+            if (busy_until is None or busy_until <= now_ms) and interval_ms > 0 and quiet_ms > interval_ms:
                 items.append(
                     (
                         "yellow",
@@ -677,14 +677,14 @@ def frame(data: dict[str, Any], *, width: int, height: int, color: bool) -> list
         for member in members:
             role = str(member["role"])
             state = str(member.get("state") or "")
-            away = member.get("away")
-            away_until = _parse_iso_ms(away.get("until")) if isinstance(away, dict) else None
-            is_away = away_until is not None and away_until > now_ms
+            busy = member.get("busy")
+            busy_until = _parse_iso_ms(busy.get("until")) if isinstance(busy, dict) else None
+            is_busy = busy_until is not None and busy_until > now_ms
             if state == "unreachable":
                 state_cell: Cell = ("! unreachable", "red")
-            elif is_away:
-                rem = _fmt_duration_ms(away_until - now_ms)
-                state_cell = (f"away {rem}", "cyan")
+            elif is_busy:
+                rem = _fmt_duration_ms(busy_until - now_ms)
+                state_cell = (f"busy {rem}", "cyan")
             elif role in probed:
                 state_cell = ("probed", "yellow")
             else:
@@ -694,7 +694,7 @@ def frame(data: dict[str, Any], *, width: int, height: int, color: bool) -> list
             interval_ms = int(member.get("poll_interval_ms", 0))
             quiet_text = f"{_fmt_duration_ms(quiet_ms)} / {_fmt_duration_ms(interval_ms)}"
             over_interval = (
-                state == "present" and not is_away and interval_ms > 0 and quiet_ms > interval_ms
+                state == "present" and not is_busy and interval_ms > 0 and quiet_ms > interval_ms
             )
             if state == "unreachable":
                 quiet_cell: Cell = (f"! {quiet_text}", "red")
@@ -704,8 +704,8 @@ def frame(data: dict[str, Any], *, width: int, height: int, color: bool) -> list
                 quiet_cell = quiet_text
 
             pkg_list = " ".join(held_by_role.get(role, ())) or "-"
-            if is_away and isinstance(away, dict) and away.get("note"):
-                pkg_list = f"{pkg_list} | away: {one_line(str(away['note']))}" if pkg_list != "-" else f"away: {one_line(str(away['note']))}"
+            if is_busy and isinstance(busy, dict) and busy.get("note"):
+                pkg_list = f"{pkg_list} | busy: {one_line(str(busy['note']))}" if pkg_list != "-" else f"busy: {one_line(str(busy['note']))}"
             put(
                 roster_table.row(
                     {

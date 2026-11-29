@@ -43,7 +43,7 @@ SETTINGS = {
     "ask_hold": "3s",
     "vote_due": "3s",
     "vote_hard_due": "8s",
-    "away_max": "10s",
+    "busy_max": "10s",
 }
 POLL = "5s"
 # The platform's mark is fresh when its last beat is less than this old.
@@ -165,8 +165,8 @@ def show_status(out: dict[str, Any]) -> None:
             f"     - {m['role']:<9} {m['state']:<11} quiet {m['quiet_for_ms'] // 1000}s"
             f" of {m['poll_interval_ms'] // 1000}s allowed"
         )
-        if m.get("away"):
-            line += f", away until {m['away']['until'][11:19]} ({m['away']['note']})"
+        if m.get("busy"):
+            line += f", busy until {m['busy']['until'][11:19]} ({m['busy']['note']})"
         print(line)
     for kind, items in (("proposal", out["proposals"]), ("ask", out["asks"])):
         for item in items:
@@ -259,12 +259,12 @@ def walkthrough(demo: Demo) -> None:
     )
     demo.drain("reviewer")
 
-    # ---- presence: away, a probe, and unreachable
+    # ---- presence: busy, a probe, and unreachable
     #
     # A call is the proof of life: whoever calls is seen, and needs no probe. Nobody
     # has to advance the bus here: the platform does it on its own clock, while
-    # planner and reviewer say nothing and coder has declared itself away.
-    demo.step("coder declares a long task", "away", "--as", "coder", "30s", "--note", "full test suite")
+    # planner and reviewer say nothing and coder has declared itself busy.
+    demo.step("coder declares a long task", "busy", "--as", "coder", "30s", "--note", "full test suite")
     demo.wait(6, "planner and reviewer have said nothing for 6s, with an interval of 5s")
     demo.step("the owner looks, and changes nothing: the platform's clock has sent the probes", "status")
     demo.wait(6, "a probe gives one more interval, 5s, and neither of them says anything")

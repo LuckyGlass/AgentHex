@@ -1,10 +1,10 @@
 # AgentHex plan
 
-Status: planning, revision 3 (2026-11-26). It replaces revision 2 of 2026-11-24; [section 23](#23-changes) lists what changed and why.
+Revision 3 (2026-11-26), with implementation status updated on 2026-11-29. [Section 23](#23-changes) records the design revisions.
 
-**What is built:** S1, the core of a bus, and S2, work packages and locks, are implemented on the branch `s1-bus-core` and pass their tests; so is the backend of S3: the registry, the clock that settles every open bus, the JSON interface of the pages, and the stopped bus. `tools/demo.py` runs a bus end to end, with a platform of its own. The commands that exist are `create`, `key rotate`, `config`, `close`, `admin eject`, `admin release`, `join`, `send`, `recv`, `ack`, `vote`, `end`, `roster`, `away`, `leave`, `wp`, `lock`, `status`, `log` and `serve`.
+**What is available:** S1 provides the bus core and S2 adds work packages and file locks. The S3 platform is usable locally from a Python checkout. It runs the clock, serves the control panel and bus panel, and provides the terminal monitor. The bus panel shows the available figures and advice. [Getting started](../README.md#getting-started) shows how to install and run it. `tools/demo.py` runs a bus end to end with a platform of its own.
 
-**Decided but not built:** the figures and the advice are built (section 16.3), and so is the terminal monitor; the pages of the control panel and of one bus are being finished; installing AgentHex to start with the machine or at login (S4) is not started, and some figures of section 16.3 are still to add (P08).
+**Remaining work:** Some planned figures are listed in the [metrics integration report](metrics-integration-report.md#gaps-in-the-supplied-contract). S4 covers the single executable and startup at boot or login. S5 covers the cross-platform pilot.
 
 ## 1. How to read this plan
 
@@ -118,6 +118,8 @@ A workspace holds at most one bus, open or closed. A second one is refused with 
 
 The control panel knows the buses from one registry of AgentHex's own, kept in a directory of its own under the user's home directory: where each bus is, and whether it is open or closed (D60). The registry holds places and nothing else. Everything a bus contains stays in the bus's directory.
 
+The control panel reads the current state of each registered bus. The clock reconciles changes in the registry under the registry write lock (I74).
+
 AgentHex writes in three places only: the bus directory, the registry, and the `exclude` file of a git repository the bus is made in (section 8.1). It writes nothing else into a workspace, and nothing into a platform's directories.
 
 ### 5.4 States of a bus
@@ -147,7 +149,7 @@ A command never changes the state except through an event. The metrics (section 
 
 Whoever triggers it, a settling is the same step, in one `BEGIN IMMEDIATE` transaction:
 
-1. **The caller.** Refresh the caller's last-seen time. If it was unreachable, it is present again. Its `away` ends.
+1. **The caller.** Refresh the caller's last-seen time. If it was unreachable, it is present again. Its `busy` ends.
 2. **What is due.** Take every deadline that has passed, oldest first, and run the rule of each. A rule checks that its deadline still means anything before it acts: an ask that was answered is not withdrawn.
 3. **The operation asked for**, if a command triggered the settling. Its rule runs, and produces its own events.
 
@@ -176,6 +178,8 @@ When the thing a deadline is about is settled first, its row is marked settled a
 ### 6.4 Who keeps the clock
 
 **AgentHex keeps the clock of every open bus (D66).** AgentHex is installed to start with the machine or at login (S4) and runs in the background for as long as the machine is on. The control panel and the panels are its pages: closing one is closing a page, and stops no clock. AgentHex looks at every open bus about once a second and runs a settling whenever anything is due.
+
+With a source installation, `agenthex` or `agenthex serve` runs the platform in the terminal until Ctrl+C. The browser can be closed and reopened while the platform continues to run.
 
 A settling run from there is the same settling a command runs, and never differs because the clock asked for it. So deadlines are kept even when every member is stuck, and the owner's views show each bus as it is.
 
@@ -272,7 +276,7 @@ When one answer is enough, AgentHex keeps several members from working on the sa
 
 Two members may still `recv` the same ask at the same moment, before either is recorded as holder. AgentHex cannot prevent that; the refusal of the later answer is what limits the waste.
 
-A member that is `away` is never made holder, and is not returned such an ask (I05). An ask addressed only to members that are `away` waits without a holder, and its deadlines run all the same: the sender can see on the roster who is away. When the holder is marked unreachable, its hold ends at once (I13).
+A member that is `busy` is never made holder, and is not returned such an ask (I05). An ask addressed only to members that are `busy` waits without a holder, and its deadlines run all the same: the sender can see on the roster who is busy. When the holder is marked unreachable, its hold ends at once (I13).
 
 ### 7.5 Order of delivery
 
@@ -284,7 +288,7 @@ A member that is `away` is never made holder, and is not returned such an ask (I
 
 A member processes its inbox in order and the System's messages come first, so it never needs a deadline to decide what to handle first.
 
-`recv` does not return: a withdrawn message; an ask that another member holds; an offer of the second round to a member that is `away`. It never acknowledges anything.
+`recv` does not return: a withdrawn message; an ask that another member holds; an offer of the second round to a member that is `busy`. It never acknowledges anything.
 
 ### 7.6 Replying
 
@@ -359,19 +363,19 @@ Joining promises that a member will not go longer than its `poll_interval` witho
 - **Unreachable is reversible.** Any later call by that member restores it, and the others are told it is back. Its packages and locks were never touched.
 - When a member is marked unreachable, the others are told, and the notice names the packages it held.
 
-Member states: `present`, `unreachable`, `left`, `replaced`, `ejected`. A member that is `away` is present; `away` is a mark on it and not a state.
+Member states: `present`, `unreachable`, `left`, `replaced`, `ejected`. A member that is `busy` is present; `busy` is a mark on it and not a state.
 
-**`away`.** A member about to run something long declares it: `agenthex away 20m --note "full test suite"` (D46).
+**`busy`.** A member doing work that prevents it from attending to new messages declares the expected duration: `agenthex busy --as coder 20m --note "implementing package 12"` (D46, D69). The usual case is a long step after taking a work package. It remains a working member of the bus; this is not a temporary departure or a handoff. Peers can see the duration and reason on the roster and should avoid interrupting it with new requests. AgentHex never ejects a member automatically; `busy` prevents a working member from being mistaken for an unreachable one during that time.
 
 - **It is not probed.** During the declared time it is sent no probe and is not marked unreachable.
 - **It is not offered work.** It is not made the holder of an ask, and it is left out when a package is offered to every member present.
 - **It still owes its votes**, and it still receives every message; it reads them when it returns.
-- **It ends by itself.** The member's next call ends it, whatever the call is. A `recv` that is waiting is a call too (I23): a member that has declared `away` keeps none armed, which the skill says (section 17.1).
+- **It ends by itself.** The member's next call ends it, whatever the call is. A `recv` that is waiting is a call too (I23): a member that has declared `busy` keeps none armed, which the skill says (section 17.1).
 - **It does not last forever.** Past the declared time the member is treated like any other: if one more interval passes without a call, it is probed, and marked unreachable if the probe is not answered (I22).
 
-How long a member may declare is capped by `away_max`. A declaration longer than the cap is cut to the cap, and the call says so. A member's estimate of its own task must not decide how long the bus may be held up.
+How long a member may declare is capped by `busy_max`. A declaration longer than the cap is cut to the cap, and the call says so. A member's estimate of its own task must not decide how long the bus may be held up. `busy` does not extend a package's delivery time: the assignee still declares an adequate time with `take --in` or `wp extend`.
 
-Whether a member needs `away` depends on its platform (section 17.2). Where a session is woken by a message, a member keeps receiving while it works and needs `away` only for a long step in the foreground. Where it is not, a member cannot read at all until its current step is over, and `away` is what keeps that from being counted against it (D47).
+Whether a member needs `busy` depends on its platform (section 17.2). Where a session is woken by a message, a member keeps receiving while it works and needs `busy` only for a long step in the foreground. Where it is not, a member cannot read at all until its current step is over, and `busy` is what keeps that from being counted against it (D47).
 
 ### 8.5 When a member reads
 
@@ -476,7 +480,7 @@ A warning is a specialised message from the System. Its kind is `warning`, its b
 | Vote overdue | a proposal has waited for the member's vote longer than `vote_due` | the member votes, or the proposal is settled or withdrawn |
 | Offer overdue | a package is offered to the member and it has not taken it by `offer_due` | the member takes the package, or the round ends |
 | Delivery overdue | the member holds a package and its delivery time has passed without a delivery | the member delivers, sets a later time, or the package returns to `open` |
-| Probe | the member has not been seen for longer than it declared, and is not `away` | the member is seen again, or marked unreachable |
+| Probe | the member has not been seen for longer than it declared, and is not `busy` | the member is seen again, or marked unreachable |
 
 **A warning is issued once.** It is sent when its trigger is met and not again while the situation lasts (D50). A member that has not acted on it is either not there, in which case a second one would not reach it either, or has chosen to wait, in which case a second one would only cost it a turn. What ends the waiting is the hard deadline, and each hard deadline tells whoever needs to know.
 
@@ -537,7 +541,7 @@ Each change is announced by a short message that says what happened and names th
 | --- | --- |
 | made and named | the named members |
 | made and open to all | every present member |
-| the System's round | every present member that is not `away` |
+| the System's round | every present member that is not `busy` |
 | taken, delivered | the requester |
 | accepted, dropped, put back into work | the assignee |
 | given back, returned by the delivery hard deadline | the requester and every present member |
@@ -550,7 +554,7 @@ Each change is announced by a short message that says what happened and names th
 Members rarely refuse outright; the common case is silence. So a package is offered in two rounds (D41):
 
 1. **The requester's round.** The requester names the members it wants, and the package is offered to them. They show that they take it by taking it; nothing else counts.
-2. **The System's round.** If none of them has taken the package by the time the round has ended, the System offers it again, to every present member that is not `away`.
+2. **The System's round.** If none of them has taken the package by the time the round has ended, the System offers it again, to every present member that is not `busy`.
 
 If nobody takes it in the second round either, the package **fails**. It ends there, and the requester alone is told. The requester then knows that the work has to be done differently: split up, described again, or taken by the requester itself.
 
@@ -617,7 +621,7 @@ Thresholds and switches are configuration stored on the bus. Only the owner may 
 | `offer_hard_due` | when a round of offering ends with nobody taking the package | 15 min (P11) |
 | `delivery_hard_due` | how long past its delivery time a package may stay undelivered | 60 min (P12) |
 | `probe_factor` | the probe's deadline, as a multiple of the declared interval | 1 (P03) |
-| `away_max` | the longest a member may declare itself `away` for (D46) | 30 min (P10) |
+| `busy_max` | the longest a member may declare itself `busy` for (D46) | 30 min (P10) |
 | `warn_uncollected` | warn a member about mail it never collected (D13) | off |
 | `advice.min_samples` | how many cases a rule of the advice needs before it speaks (section 16.3) | 5 |
 | `advice.too_short_share` | the share of repeats that means a deadline is too short | 0.5 |
@@ -659,8 +663,8 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | | `ack <msg_id> [--note "..."]` | idempotent; refused for anyone who is not a recipient |
 | | `vote <msg_id> --accept` or `--reject "reason"` | the receipt of a proposal |
 | | `end --note "..."` | proposes to end the session |
-| | `roster` | who is present, with profiles, states and `away` |
-| | `away <duration> --note "..."` | declares a long task |
+| | `roster` | who is present, with profiles, states and `busy` |
+| | `busy <duration> --note "..."` | declares a long task |
 | | `wp open <title> --spec <text|@FILE> [--named role,...] [--path p]... [--take [--in <time>]]` | makes a package; with `--take` takes it in the same call |
 | | `wp take <id> [--in <time>]` | takes it, claims its paths, returns it whole |
 | | `wp note <id> "..."` | writes the progress note, returns the one before |
@@ -687,7 +691,7 @@ The store is SQLite in WAL mode. All writes run in one `BEGIN IMMEDIATE` transac
 | --- | --- |
 | `bus` | state; hash of the key |
 | `settings` | key, value, time of the last change |
-| `members` | role, platform, profile, declared interval, state, last seen, `away` until and its note, credential hash, admitted at |
+| `members` | role, platform, profile, declared interval, state, last seen, `busy` until and its note, credential hash, admitted at |
 | `messages` | id, time, sender, kind, body, `reply_to`, tag, `about`, answer mode, deadlines, holder and hold, withdrawn at |
 | `receipts` | one row per message and recipient: time, `verdict`, note |
 | `packages` | section 11.1 |
@@ -715,9 +719,9 @@ The predecessor's monitor and panel carry over (see [the design record](design-c
 
 ### 16.2 What the panel and the monitor show
 
-- The roster: each member's state, whether it is `away`, and how long it has been quiet against its declared interval.
+- The roster: each member's state, whether it is `busy`, and how long it has been quiet against its declared interval.
 - Proposals awaiting votes, and who has not voted.
-- Members being probed, unreachable or `away`, and the packages they hold.
+- Members being probed, unreachable or `busy`, and the packages they hold.
 - Packages by state: who they are offered to, who holds them, how far they are from their delivery time.
 - Locks, grouped by package.
 - The message flow and the timeline, with system events (join, leave, unreachable, back, replaced) among the messages.
@@ -746,10 +750,12 @@ Advice is for the owner alone. It appears in the views and is never sent as a me
 | `offer_due`, `offer_hard_due` | how many packages were taken in each round; how many failed | an offer too short, when packages fail and are then made again and taken |
 | `delivery_hard_due` | how many packages were returned by it, and how many of those were then taken and delivered | a deadline too short, when returned packages are taken at once by someone else |
 | `probe_factor`, the declared intervals | how many probes were answered, and how many ended in a member marked unreachable that later returned | a presence rule too eager, when unreachable members keep coming back |
-| `away_max` | how many declarations were cut to the cap | a cap too small, when declarations are often cut |
+| `busy_max` | how many declarations were cut to the cap | a cap too small, when declarations are often cut |
 | locks | for each package, how many files it locks and what share of their folder they are | whether exact paths are enough, or packages often lock most of a folder and directories should be lockable |
 
 The waiting time of an ask runs from the moment it is sent to the moment its answer arrives. It is also shown in its three parts, the receiver's own delay in fetching it, the hold, and the time spent answering, so that a long wait can be read at once.
+
+The bus panel shows the counts, timing distributions, lock coverage and evidence for advice returned by the metrics endpoint. It loads them when the owner opens the figures and advice section (I75).
 
 ### 16.4 The interface of the pages
 
@@ -778,7 +784,7 @@ The skill belongs to the tool. A release is two things: the executable and a `SK
 - the profile format and the join procedure;
 - that every operation is one call that returns what was done, so the agent works on what it has and reads when it has finished what is in hand;
 - the obligation to check the bus at the declared interval, and how to keep doing it on each platform;
-- that every call is proof of life and ends an `away`, a `recv` that is waiting included: to declare `away` before a long task, and to keep no `recv --wait` armed while it stands;
+- that every call is proof of life and ends a `busy` declaration, a `recv` that is waiting included: to declare `busy` before a long task, and to keep no `recv --wait` armed while it stands;
 - that acknowledging only confirms receipt, and that an offer the agent will not take is acknowledged all the same;
 - how to vote, and that a proposal is a question and not a decision announced;
 - that system messages come first and what to do about each;
@@ -793,8 +799,8 @@ With the skill installed, the owner's first message to a session is one sentence
 
 Platforms differ in whether a session is woken by a message (D47):
 
-- **ZCode, Antigravity.** A session is woken. A background `recv --wait 300` returns when a message arrives and wakes the session; the agent handles the message and arms the next one. It keeps receiving while it works, and needs `away` only for a long step in the foreground.
-- **Codex.** A session is not woken; the agent cannot read until its current step is over. The agent runs `recv --wait 45` between work steps, and declares `away` before a long task, with a delivery time long enough for the whole task when it holds a package.
+- **ZCode, Antigravity.** A session is woken. A background `recv --wait 300` returns when a message arrives and wakes the session; the agent handles the message and arms the next one. It keeps receiving while it works, and needs `busy` only for a long step in the foreground.
+- **Codex.** A session is not woken; the agent cannot read until its current step is over. The agent runs `recv --wait 45` between work steps, and declares `busy` before a long task, with a delivery time long enough for the whole task when it holds a package.
 
 ## 18. Engineering
 
@@ -829,9 +835,9 @@ The control panel and the panels listen on the loopback address only and accept 
 
 | Stage | Content | Accepted when |
 | --- | --- | --- |
-| **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `away`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the settling by itself, with no member calling (until S3 a timer started by hand stands in for the platform's clock) | the scripted-member tests cover every rule of sections 6 to 10; the settling test and the timer test pass |
+| **S1 The core of a bus** | store, events, settling and its deadline table; messages and receipts; asks with their holds; presence, probes and `busy`; proposals, voting, withdrawal; joining, leaving, succession, ending a session; the settling by itself, with no member calling (until S3 a timer started by hand stands in for the platform's clock) | the scripted-member tests cover every rule of sections 6 to 10; the settling test and the timer test pass |
 | **S2 Packages and locks** | packages with every state and command; the two rounds; the delivery time; locks; the progress note; the events the metrics need | the scripted-member tests cover every rule of sections 11 and 12 |
-| **S3 The platform** | built so far: the registry, the clock, the JSON interface, the stopped bus, the figures and the advice, the terminal monitor. Remaining: the pages, being finished; the platform that runs in the background and keeps the clock of every open bus; a stopped bus refuses what a member would change; the control panel with creating, closing and destroying; the panel of one bus with the owner's commands; the monitor; the metrics and the advice | the read-only proof passes; tested in a real console and a real browser; a second bus in a workspace is refused; deadlines are kept with no member calling, and no member's call changes a stopped bus |
+| **S3 The platform** | one platform keeps the clock of every open bus, with a registry, the control panel, the panel of one bus with the owner's commands, the terminal monitor, figures and advice, and stopped-bus behavior | the read-only proof passes, the views are tested in a real console and browser, a second bus in a workspace is refused, deadlines are kept with no member calling, and no member's call changes a stopped bus |
 | **S4 Delivery** | `SKILL.md`; the single executable; installing it, set to start with the machine or at login; the documentation | after installing on a clean machine, the whole flow can be run from each platform's shell |
 | **S5 Pilot** | a small real task with two or three platforms, beside the predecessor | the owner is satisfied and chooses the moment to switch |
 
@@ -839,7 +845,7 @@ S1 finished is already usable: members can coordinate by message with membership
 
 Settings are expected to change during and after the pilot; that is what they are for. The pilot also decides whether directories become lockable.
 
-**Where things stand (2026-11-26, late):** S1 and S2 are built and tested; S3 is built but for its pages, which are being finished. Nearly six hundred tests in all. Three engineers worked, each inside a boundary of two files, on the briefs `docs/handoff-s2.md`, `docs/handoff-metrics.md` and `docs/handoff-monitor.md`, and reported in `docs/s2-integration-report.md`, `docs/metrics-integration-report.md` and `docs/monitor-integration-report.md`. Whoever integrated brought each in.
+**Local acceptance (2026-11-29).** The automated suite covers read-only views, deadlines without member calls, stopped-bus writes and the one-bus rule. The browser workflow was exercised in Edge with temporary workspaces. The monitor was exercised in a Windows console with pause, refresh and quit while checking the database and existing WAL byte for byte. Python checkout and wheel installs were verified in temporary tool directories.
 
 ## 20. Not in scope
 
@@ -906,7 +912,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D43 | End of a round | when every member offered has acknowledged the announcement without taking the package, or when the round passes `offer_hard_due`, whichever comes first | agreed |
 | D44 | Priority | a package has no priority: under competition every requester would claim the highest, and how urgent it is belongs in its specification | agreed |
 | D45 | Drop and give back | only the requester drops, with a required reason, in any non-terminal state; the locks go and the assignee is told; the assignee may give a package back to `open` with a note | agreed |
-| D46 | `away` | suspends the promise to keep checking for a declared time: no probe, not offered work, still owes its votes, ended by the member's next call, and after it ends the usual presence rule applies | agreed |
+| D46 | `busy` | suspends the promise to keep checking for a declared time: no probe, not offered work, still owes its votes, ended by the member's next call, and after it ends the usual presence rule applies | agreed |
 | D47 | Platform wake-up | a session is woken by a message on ZCode and Antigravity, and not on Codex, where a member cannot read until its current step is over; Codex issue 15723 is open | agreed |
 | D48 | Locks | every lock belongs to a package; the rest of the design is left to be led | agreed |
 | D49 | Progress note | the note lives on a package, not on a member; the assignee writes it with one call that also returns what it was; on an unreachable state nothing moves, and on leaving the handoff becomes the final note of every package held, which return to `open` | agreed |
@@ -929,6 +935,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D66 | Who keeps the clock (O1) | AgentHex is installed to start with the machine or at login and keeps the clock of every open bus; closing the control panel stops no clock (replaces D58 and D59) | agreed |
 | D67 | A stopped bus | while AgentHex is not running a bus is `stopped`: it takes no write from a member or an applicant, `create` is refused, lookups still answer, and `recv` answers without changing anything; `stopped` is not a stored state and is not `closed` | agreed |
 | D68 | Time while stopped | it runs: deadlines are absolute, and when AgentHex starts again the first settling settles whatever ran out meanwhile | agreed |
+| D69 | Busy with work | rename `away` to `busy`: a member is working, typically on a package it has taken, and declares how long it cannot attend to new messages. During that time it is not probed or offered new work; the mark tells peers to avoid interrupting it. This is not a temporary departure or a handoff. The existing duration cap, votes, queued messages and next-call ending rule remain. AgentHex does not automatically eject members. | agreed, 2026-11-29; renames D46 |
 
 ### 21.2 Led: implementation decisions
 
@@ -940,7 +947,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I02 | Deadlines are rows of one table, with an absolute time, and a settling reads them oldest first | 6.3 |
 | I03 | AgentHex looks at every open bus about once a second, and takes a lock only when something is due | 6.4 |
 | I04 | Only a recipient's reply counts as an answer to an ask; for an ask that needs one answer, only the holder's reply settles it | 7.6 |
-| I05 | A member that is `away` receives every message but is never made holder and is not offered a package; an ask or an offer with nobody to go to does not wait | 7.4, 11.5 |
+| I05 | A member that is `busy` receives every message but is never made holder and is not offered a package; an ask or an offer with nobody to go to does not wait | 7.4, 11.5 |
 | I06 | A settled proposal leaves every inbox; members that had not voted are not told | 8.2 |
 | I07 | The seven states of a package, and the commands that move between them, including `wp rework` | 11.2, 14.2 |
 | I08 | Taking a package claims all its paths or none; a conflict fails the take | 12 |
@@ -957,8 +964,8 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I19 | A role is 1 to 64 characters, of letters, digits, `.`, `_` and `-`, and starts with a letter or a digit; two roles that differ only in case are one role; `System` is nobody's | 8.2 |
 | I20 | A member's credential is kept at `credentials/<role>.token` under the bus directory | 8.3 |
 | I21 | An ask to several members means that every receiver answers, when the sender did not say | 7.4 |
-| I22 | After an `away` runs out, the member is probed when one more interval has passed, not at once | 8.4 |
-| I23 | Any call ends an `away`, a `recv` that is waiting included | 8.4, 17.1 |
+| I22 | After a `busy` declaration runs out, the member is probed when one more interval has passed, not at once | 8.4 |
+| I23 | Any call ends a `busy` declaration, a `recv` that is waiting included | 8.4, 17.1 |
 | I24 | The System has no row of its own: a message with no sender is the System's | 15 |
 | I25 | A join request is always a message; with nobody whose vote counts it passes in the same call, and the credential still comes from `join --status` | 8.2 |
 | I26 | On the command line the owner's confirmation is the role given again, with `--confirm` | 8.10 |
@@ -985,7 +992,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I47 | The id of the timer is the one written in its mark, not the one returned when it was started: on Windows under a virtual environment that is the launcher's | 6.4 |
 | I48 | The read-only proof compares the bytes of the database and of the log that existed before a view ran; the shared-memory index is not part of it | 18.3 |
 | I49 | A package with nobody named is announced twice: by a `report` in the requester's name, and by the System's `offer` of round two | 11.4 |
-| I50 | A named member that is `away` hears that the package was made, and owes no receipt for the round | 11.5 |
+| I50 | A named member that is `busy` hears that the package was made, and owes no receipt for the round | 11.5 |
 | I51 | Rework keeps the assignee's note, clears the delivery time, and carries what the requester wants in a `report`; `extend` may set a first delivery time | 11.2, 11.7 |
 | I52 | The announcement of the current round is the latest open message about the package whose data names the round | 11.4 |
 | I53 | The System's round of an offer is a system message of kind `offer` | 4, 11.4 |
@@ -1009,6 +1016,10 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I71 | A request that is refused has its body read first, so that the refusal is not lost with a connection reset; a `Content-Length` that is not a number, and a path that ends in a slash, are failures in JSON | 16.4 |
 | I72 | An ask that nobody holds records when each receiver was first shown it (`ask.fetched`), for the figures | 7.4 |
 | I73 | The monitor's frame takes what `status` and `log` give, merged; `--wp` is kept as another name for `--package`; warnings and probes are read from the log, where their bodies are | 16.2 |
+| I74 | The control panel reads current bus states without writing the registry. The clock reconciles recorded entries under the same lock as registry creation and removal. | 5.3, 16.1 |
+| I75 | The bus panel fetches figures and advice when the owner opens their section, then refreshes them every ten seconds while the section is open and the tab is visible. Timing distributions use the buckets supplied by AgentHex. | 16.3, 16.4 |
+| I76 | The bus panel offers an owner release on each displayed lock. It asks for a reason and the exact path as confirmation, then runs `admin release` for that path. | 8.10, 16.4 |
+| I77 | `busy` is the public command and vocabulary, including roster/command JSON, setting `busy_max`, events and figures. Existing SQLite member columns and the stored cap key retain their legacy `away` names so existing buses and a running clock need no schema migration. Settings translate that private key on read/write; figures count both historical `member.away` and new `member.busy` events without rewriting history. | 8.4, 13, 15, 16.3 |
 
 ### 21.3 Open until the pilot
 
@@ -1030,7 +1041,7 @@ None of these blocks S1. They are defaults, to be confirmed or changed at any ti
 | P07 | Proposal hard deadline | `vote_hard_due` starts at 60 min | proposed |
 | P08 | Hold time | `ask_hold` starts at 3 min; the owner adjusts it | proposed |
 | P09 | Hard deadline of an ask | `hard_due.question` starts at 15 min | proposed |
-| P10 | Longest `away` | `away_max` starts at 30 min; the owner adjusts it | proposed |
+| P10 | Longest `busy` | `busy_max` starts at 30 min; the owner adjusts it | proposed |
 | P11 | Offer deadlines | `offer_due` starts at 10 min and `offer_hard_due` at 15 min | proposed |
 | P12 | Delivery hard deadline | `delivery_hard_due` starts at 60 min, counted from the delivery time | proposed |
 | P13 | Figures still to add | the separate phases of a reply, lateness by kind, how long withdrawn asks waited, takes by round, and deliveries after a return. A refused reply is not recorded at all, because a call that fails changes nothing (I33). | proposed |
@@ -1067,9 +1078,13 @@ Revision 3 follows two days in which the concepts were gone through one at a tim
 | An ask with several receivers | one answer or every answer, chosen by the sender; a holder keeps others from the same work | several members working on one ask is waste (D35) |
 | A tag on a message and locks with a purpose | work packages as records, with two rounds of offering, a delivery time and locks that belong to them | work is handed out in packages, and the state of a package was being guessed from messages (D23 to D52) |
 | An on-call record on each member | a progress note on each package | the package already says what is in hand and why its paths are locked (D49) |
-| Warnings and presence without `away` | `away`, capped, and the platforms' wake-up recorded | a long task broke the promise of the interval (D46, D47) |
+| Warnings and presence without `busy` | `busy`, capped, and the platforms' wake-up recorded | a long task broke the promise of the interval (D46, D47) |
 | Monitors that infer nothing, and no figures | metrics and advice, worked out by AgentHex and shown to the owner alone | settings should be changed on evidence (D32, D33) |
 | One bus, made by a command | a platform of any number of buses, with a control panel, a registry, and a local web application | the owner opens AgentHex and creates buses from it (D53 to D64) |
 | M1 to M5 | S1 to S5, the core of a bus first | the core is usable on its own, and the platform is now the largest part |
 | One timer for each bus, started again by any call | AgentHex runs in the background, starts with the machine or at login, and keeps the clock of every open bus | on ZCode a process started inside an agent's call is ended with the call, and nothing else would have kept time with every agent stuck (experiment, D66) |
 | A bus could be changed at any time | a bus is `stopped` while AgentHex is not running, and takes no write from a member | nothing should change on a bus unless its clock is running (D67) |
+
+### 23.3 Busy terminology (2026-11-29)
+
+The owner renamed `away` to `busy` (D69) after the former name was mistaken for a temporary absence. The mark means a member is occupied with work, usually a long step on a package it has taken, and cannot attend to new messages promptly. The command, JSON fields, cap setting, new events, figures, monitor and panel use `busy`. Existing stores and historical events remain readable without migration (I77). The duration cap and next-call ending rule stay in force; package delivery deadlines still run independently. A checkout update takes effect in new CLI processes immediately; an already-running platform must be restarted by the owner to load the updated Python code, then its browser page reloaded.

@@ -58,7 +58,7 @@ def test_named_package_and_whole_take(two: Bus) -> None:
 
 
 def test_open_to_all_and_make_and_take(two: Bus) -> None:
-    two.call("away", "--as", "coder", "10m")
+    two.call("busy", "--as", "coder", "10m")
     result = make(two)
     opened = result["package"]
     wp_id = opened["wp_id"]
@@ -105,8 +105,8 @@ def test_title_and_spec_are_required(two: Bus, title: str, spec: str) -> None:
     assert two.sql("SELECT id FROM packages") == []
 
 
-def test_away_named_member_is_informed_without_holding_the_round(two: Bus) -> None:
-    two.call("away", "--as", "coder", "10m")
+def test_busy_named_member_is_informed_without_holding_the_round(two: Bus) -> None:
+    two.call("busy", "--as", "coder", "10m")
     result = make(two, "--named", "coder")
     opened = result["package"]
     assert (opened["state"], opened["round"], opened["named"]) == ("open", 2, ["coder"])
@@ -122,7 +122,7 @@ def test_rounds_end_on_the_last_ack(two: Bus) -> None:
     ack(two, "coder", offer["msg_id"])
     assert package(two, wp_id)["state"] == "offered"
 
-    two.call("away", "--as", "coder", "10m")
+    two.call("busy", "--as", "coder", "10m")
     ack(two, "observer", offer["msg_id"])
     assert two.sql("SELECT state FROM packages WHERE id = ?", wp_id) == [{"state": "open"}]
     second, = mail(two, "observer", wp_id, "offer")
@@ -155,7 +155,7 @@ def test_offer_warning_and_both_hard_deadlines(bus: Bus) -> None:
 def test_round_two_fails_immediately_with_nobody_eligible(two: Bus) -> None:
     wp_id = make(two, "--named", "coder")["package"]["wp_id"]
     for role in ("planner", "coder"):
-        two.call("away", "--as", role, "20m")
+        two.call("busy", "--as", role, "20m")
     two.tick(15 * MINUTE)
     assert package(two, wp_id)["state"] == "failed"
     assert mail(two, "coder", wp_id, "offer") == []

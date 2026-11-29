@@ -168,7 +168,7 @@ def test_join_status_wait_gives_up_when_nothing_changes(bus: Bus) -> None:
 
 def test_a_negative_duration_is_refused(bus: Bus) -> None:
     bus.join("planner")
-    bus.call("away", "--as", "planner", "-5", ok=False)
+    bus.call("busy", "--as", "planner", "-5", ok=False)
     with pytest.raises(AssertionError):
         bus.call("config", "set", "ask_hold", "-5")
 

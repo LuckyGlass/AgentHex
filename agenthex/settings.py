@@ -31,7 +31,7 @@ DEFAULTS: dict[str, Any] = {
     "offer_hard_due": 15 * clockmod.MINUTE,
     "delivery_hard_due": 60 * clockmod.MINUTE,
     "probe_factor": 1.0,
-    "away_max": 30 * clockmod.MINUTE,
+    "busy_max": 30 * clockmod.MINUTE,
     "warn_uncollected": False,
     # The advice (plan section 16.3). A rule speaks once it has `min_samples` cases
     # to go on, and when the share it reads crosses its line. A share is 0 to 1.
@@ -50,7 +50,7 @@ DURATIONS = (
     "offer_due",
     "offer_hard_due",
     "delivery_hard_due",
-    "away_max",
+    "busy_max",
 )
 NUMBERS = ("probe_factor",)
 SWITCHES = ("warn_uncollected",)
@@ -74,9 +74,13 @@ def load(store: Store) -> dict[str, Any]:
     """The settings in force: the defaults, under what the owner has changed."""
     values = dict(DEFAULTS)
     kinds = dict(STARTING_KINDS)
-    for row in store.all("SELECT key, value FROM settings"):
+    for row in store.all("SELECT key, value FROM settings ORDER BY changed_ms, key"):
         value = json.loads(row["value"])
         key = str(row["key"])
+        # Keep existing buses and older running clocks on the same stored cap.
+        # Only the public name changes (I77); reading settings never migrates them.
+        if key == "away_max":
+            key = "busy_max"
         if key == "kinds":
             kinds = value
         else:
@@ -183,7 +187,7 @@ def set_value(store: Store, key: str, text: str) -> dict[str, Any]:
     store.run(
         "INSERT INTO settings (key, value, changed_ms) VALUES (?, ?, ?)\n"
         "ON CONFLICT (key) DO UPDATE SET value = excluded.value, changed_ms = excluded.changed_ms",
-        (key, json.dumps(value), store.now),
+        ("away_max" if key == "busy_max" else key, json.dumps(value), store.now),
     )
     return {"key": key, "value": value}
 

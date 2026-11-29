@@ -145,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("roster", help="who is on the bus and how it stands")
     _member(p)
 
-    p = sub.add_parser("away", help="declare a long task")
+    p = sub.add_parser("busy", help="declare time spent working without attending to new messages")
     _member(p)
     p.add_argument("duration", help="20m, 1h")
     p.add_argument("--note")
@@ -343,7 +343,7 @@ def _execute(
     if command == "roster":
         assert actor is not None
         return presence.roster(store, now, actor=actor)
-    if command == "away":
+    if command == "busy":
         assert actor is not None
         from agenthex.clock import parse_duration
 
@@ -351,7 +351,7 @@ def _execute(
             duration_ms = parse_duration(args.duration)
         except ValueError as exc:
             raise BadArgument(str(exc)) from exc
-        return presence.away(store, now, actor=actor, duration_ms=duration_ms, note=args.note)
+        return presence.busy(store, now, actor=actor, duration_ms=duration_ms, note=args.note)
     if command == "leave":
         assert actor is not None
         return members.leave(store, now, actor=actor, handoff=args.handoff)

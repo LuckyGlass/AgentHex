@@ -21,7 +21,7 @@ No git state was changed, no processes were left running, and no files outside t
   - Counts terminal cell widths (`text_width`, `visible_width`, `clip`) with East Asian wide characters as 2 cells and zero-width characters as 0.
   - Applies ANSI colour only to finished cells (`Pen`, `compose`, `Table`); stripping ANSI from `color=True` matches `color=False` byte for byte.
   - Drops optional table columns on narrow widths (`Table._layout`) and drops lines in fixed rank order on short heights (`_fit_lines`), ending with `... N lines hidden` when even essential lines overflow.
-  - Renders: bus state and summary counts; attention/warnings (recorded warnings, unreachable members, members quiet past their declared interval, overdue proposals/asks/deliveries); roster (state, `away` remaining time and note, probed status, quiet vs. declared interval, held packages); waiting proposals and asks; live work packages; locks grouped by package; next deadlines; and latest-first message flow with receipts.
+  - Renders: bus state and summary counts; attention/warnings (recorded warnings, unreachable members, members quiet past their declared interval, overdue proposals/asks/deliveries); roster (state, `busy` remaining time and note, probed status, quiet vs. declared interval, held packages); waiting proposals and asks; live work packages; locks grouped by package; next deadlines; and latest-first message flow with receipts.
   - Empty sections render as a single compact line without a table header or separator.
 - **CLI entry point** (`main(argv, *, bus_dir) -> int`):
   - Modes: live view with single-key control (`q`, `[`, `]`, `p`, `r`, `\x03`) and `--frames N`; `--once`; `--json`; `--locks`; `--show ID[,ID...]`.
@@ -33,7 +33,7 @@ No git state was changed, no processes were left running, and no files outside t
   2. Matrix of widths `40..200` and heights `10..70` with and without colour: size invariants, `strip_ansi(color=True) == color=False`, and deterministic drop order.
   3. Chinese message bodies: cell-width invariants and column alignment in `MESSAGES`.
   4. Empty bus: every empty section is a single compact line with no table headers/separators.
-  5. Highlighting of `away`, quiet-over-interval, and `! unreachable` members.
+  5. Highlighting of `busy`, quiet-over-interval, and `! unreachable` members.
   6. CLI modes (`--once`, `--json`, `--locks`, `--show` valid/missing, `--package` filtering, unknown argument / invalid `--width` returning exit code `2`, and `cli.run` handoff).
   7. Read-only proof (plan D53 & I48): `--once`, `--json`, `--locks`, and `--frames 1` leave `bus.sqlite3` (and existing `bus.sqlite3-wal`) byte for byte unchanged even with overdue deadlines.
 

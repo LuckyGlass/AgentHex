@@ -47,7 +47,7 @@ Modes, as the predecessor had them: a live view with single-key control (quit, o
 
 **It is read-only, and that is proven.** It opens the store with `readonly=True`, never settles anything, never asks whether the platform is running, and never starts a process. Your tests include the proof the predecessor had: with nothing due, `--once` leaves `bus.sqlite3` byte for byte as it was. (A read in WAL mode may create `bus.sqlite3-wal` and `-shm` beside it: compare what existed before.)
 
-**What it shows** is plan section 16.2, which `status` gives you ready: the bus and its state; the roster, each member with its state, whether it is away, and how long it has been quiet against its declared interval; the proposals and the asks that are open and who they await; the packages with their state and who holds them; the locks; the warnings; the deadlines that come next; and the message flow with receipts. Make a member over its interval, a member that is unreachable, a warning and an overdue item easy to spot.
+**What it shows** is plan section 16.2, which `status` gives you ready: the bus and its state; the roster, each member with its state, whether it is busy, and how long it has been quiet against its declared interval; the proposals and the asks that are open and who they await; the packages with their state and who holds them; the locks; the warnings; the deadlines that come next; and the message flow with receipts. Make a member over its interval, a member that is unreachable, a warning and an overdue item easy to spot.
 
 **Rendering**, kept from the predecessor:
 

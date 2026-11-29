@@ -23,7 +23,7 @@ THE_DEFAULTS = {
     "offer_hard_due": {"ms": 15 * MINUTE, "for": "15m"},
     "delivery_hard_due": {"ms": 60 * MINUTE, "for": "1h"},
     "probe_factor": 1.0,
-    "away_max": {"ms": 30 * MINUTE, "for": "30m"},
+    "busy_max": {"ms": 30 * MINUTE, "for": "30m"},
     "warn_uncollected": False,
     "advice.min_samples": 5,
     "advice.too_short_share": 0.5,
@@ -47,7 +47,7 @@ def test_the_defaults_are_those_of_the_plan(bus: Bus) -> None:
     [
         ("ask_hold", "12m", 12 * MINUTE),
         ("vote_hard_due", "1h", HOUR),
-        ("away_max", "45000ms", 45_000),
+        ("busy_max", "45000ms", 45_000),
         ("vote_due", "90s", 90_000),
         ("offer_due", "2d", 2 * DAY),
         # A bare number is seconds; a number of milliseconds says so.
@@ -67,7 +67,7 @@ def test_a_duration_takes_any_of_its_spellings(bus: Bus, key: str, text: str, ms
         ("ask_hold", "0ms"),
         ("ask_hold", "-5m"),
         ("ask_hold", "-5"),
-        ("away_max", "0"),
+        ("busy_max", "0"),
         ("vote_due", "-1s"),
         ("probe_factor", "0"),
         ("probe_factor", "-1"),

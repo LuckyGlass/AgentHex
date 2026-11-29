@@ -174,34 +174,40 @@ def read_state(bus_dir: str | Path) -> str | None:
         store.close()
 
 
-def refresh() -> list[dict[str, Any]]:
-    """Bring what the registry says of each bus up to date.
+def _current_buses(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read the current states and omit places that no longer hold a bus.
 
-    A bus whose directory is gone is forgotten: the registry holds places, and that
-    place holds nothing. One that is there and cannot be read at this moment is kept
-    as it was recorded, and is looked at again next time. Reads only, apart from the
-    registry itself.
+    Keep the recorded state of a store that is still there but cannot be read.
     """
-    registry = load()
-    changed = False
     kept: list[dict[str, Any]] = []
-    for entry in registry["buses"]:
+    for entry in entries:
         bus_dir = Path(entry.get("bus_dir", ""))
         state = read_state(bus_dir)
-        if state is None:
-            if (bus_dir / storemod.DB_FILE).exists():
-                kept.append(entry)
-                continue
-            changed = True
-            continue
-        if entry.get("state") != state:
-            entry["state"] = state
-            changed = True
-        kept.append(entry)
-    if changed:
-        registry["buses"] = kept
-        save(registry)
+        if state is not None:
+            kept.append({**entry, "state": state})
+        elif (bus_dir / storemod.DB_FILE).exists():
+            kept.append(entry)
     return kept
+
+
+def snapshot() -> list[dict[str, Any]]:
+    """What the control panel sees, without writing or taking the registry lock."""
+    return _current_buses(load()["buses"])
+
+
+def refresh() -> list[dict[str, Any]]:
+    """Reconcile the registry from the clock, locking only when something changed."""
+    recorded = load()["buses"]
+    current = _current_buses(recorded)
+    if current == recorded:
+        return current
+    with _locked():
+        registry = _load_to_write()
+        current = _current_buses(registry["buses"])
+        if current != registry["buses"]:
+            registry["buses"] = current
+            save(registry)
+    return current
 
 
 def members_on(bus_dir: str | Path) -> dict[str, int]:

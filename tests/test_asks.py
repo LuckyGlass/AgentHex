@@ -384,14 +384,14 @@ def test_the_hold_ends_at_once_when_the_holder_is_marked_unreachable(bus: Bus) -
     assert holder(bus, ask) == "reviewer"
 
 
-def test_a_member_that_is_away_is_not_made_holder(bus: Bus) -> None:
+def test_a_member_that_is_busy_is_not_made_holder(bus: Bus) -> None:
     members(bus, "planner", "coder", "reviewer")
     ask = bus.send("planner", "coder,reviewer", "Who can review the parser?", answer="one")["msg_id"]
-    # A member's next call ends its away (plan 8.4), so no command reaches `recv` with
-    # the member still away. The rule is run the way a command runs it (I05).
+    # A member's next call ends its busy declaration (plan 8.4), so no command reaches `recv` with
+    # the member still busy. The rule is run the way a command runs it (I05).
     with Store.open(bus.dir, clock=bus.clock) as store, store.transaction():
         coder = store.member_by_role(CODER)
-        presence.away(store, store.now, actor=coder, duration_ms=10 * MINUTE, note="compiling")
+        presence.busy(store, store.now, actor=coder, duration_ms=10 * MINUTE, note="compiling")
         shown = messages.recv(store, store.now, actor=store.member_by_role(CODER))
     assert shown["messages"] == []
     assert holder(bus, ask) is None

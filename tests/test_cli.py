@@ -70,10 +70,10 @@ def test_create_prints_one_line_of_utf8_json(clock: ManualClock, workspace: Path
     [
         ["key", "rotate"],
         ["config"],
-        ["config", "set", "away_max", "12m"],
+        ["config", "set", "busy_max", "12m"],
         ["log"],
         ["roster", "--as", "coder"],
-        ["away", "--as", "coder", "5m", "--note", CHINESE],
+        ["busy", "--as", "coder", "5m", "--note", CHINESE],
         ["close"],
     ],
     ids=lambda argv: " ".join(argv[:2]),
@@ -93,7 +93,7 @@ def test_every_command_prints_one_line_of_utf8_json(with_member: Bus, argv: list
         ["admin"],
         ["send", "--to", "all", "--kind", "question"],
         ["roster"],
-        ["config", "set", "away_max", "0"],
+        ["config", "set", "busy_max", "0"],
         ["log", "--limit", "x"],
     ],
     ids=lambda argv: " ".join(argv) or "(nothing)",
@@ -111,14 +111,14 @@ def test_exit_codes_are_0_1_and_2(bus: Bus) -> None:
     add_member(bus, "coder")
     assert attempt(bus, "config")[0] == 0
     assert attempt(bus, "roster", "--as", "nobody")[0] == 1
-    assert attempt(bus, "config", "set", "away_max", "0")[0] == 2
+    assert attempt(bus, "config", "set", "busy_max", "0")[0] == 2
 
 
 @pytest.mark.parametrize(
     "argv",
     [
         joined(["roster"]),
-        joined(["away", "5m"]),
+        joined(["busy", "5m"]),
         joined(["ack", "--msg-id", "1"]),
         joined(["vote", "--msg-id", "1", "--accept"]),
         joined(["end", "--note", "done"]),
@@ -163,7 +163,7 @@ def test_a_failure_prints_an_error_that_is_data(bus: Bus) -> None:
     for argv in (
         ["roster", "--as", "nobody"],
         ["admin", "eject", "nobody", "--reason", "why", "--confirm", "nobody"],
-        ["config", "set", "away_max", "0"],
+        ["config", "set", "busy_max", "0"],
         ["frobnicate"],
     ):
         code, out = attempt(bus, *argv)
@@ -182,13 +182,13 @@ def test_a_failure_prints_an_error_that_is_data(bus: Bus) -> None:
 def test_what_a_member_says_comes_through_intact(bus: Bus) -> None:
     add_member(bus, "coder")
     add_member(bus, "planner")
-    code, raw = printed(bus.clock, "--bus", bus.dir, "away", "--as", "coder", "5m", "--note", CHINESE)
+    code, raw = printed(bus.clock, "--bus", bus.dir, "busy", "--as", "coder", "5m", "--note", CHINESE)
     assert code == 0
     assert one_line_of_json(raw)["note"] == CHINESE
 
     code, raw = printed(bus.clock, "--bus", bus.dir, "roster", "--as", "planner")
     roster = one_line_of_json(raw)["members"]
-    assert next(m for m in roster if m["role"] == "coder")["away"]["note"] == CHINESE
+    assert next(m for m in roster if m["role"] == "coder")["busy"]["note"] == CHINESE
 
 
 def test_a_body_comes_through_the_bus_intact(bus: Bus) -> None:

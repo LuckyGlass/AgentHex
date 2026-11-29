@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<!-- The platform replaces this with the token of the page it served; a change asked over
+     HTTP must carry it (I14). -->
+<meta name="agenthex-token" content="__AGENTHEX_TOKEN__">
+<title>AgentHex</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z' fill='none' stroke='%236ea8fe' stroke-width='2.6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="#/">AgentHex</a>
+  <a class="back" id="back" href="#/" hidden>&larr; All buses</a>
+  <span class="where" id="where"></span>
+  <span class="pill" id="bus-state" hidden><span class="dot"></span><span id="bus-state-text"></span></span>
+  <span class="top-count" id="bus-count" hidden></span>
+  <div class="spacer"></div>
+  <span class="poll" id="poll" title="The moment AgentHex last answered this page">Connecting&hellip;</span>
+</header>
+
+<div class="notice ok" id="notice" role="status" hidden><span id="notice-text"></span><button type="button" class="x" id="notice-close" aria-label="Dismiss">&times;</button></div>
+
+<main class="view" id="view"></main>
+
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Message">
+  <div class="drawer-head">
+    <div class="grow">
+      <div class="row1">
+        <span class="kind" id="d-kind"><span class="kc"></span><span class="kl"></span></span>
+        <span class="id" id="d-id"></span>
+        <span class="badge outcome" id="d-outcome" hidden></span>
+        <span class="pill" id="d-pkg-state" hidden><span class="dot"></span><span id="d-pkg-state-text"></span></span>
+      </div>
+      <div class="fromto" id="d-fromto"></div>
+      <div class="sub mono" id="d-when"></div>
+    </div>
+    <button type="button" class="x" id="drawer-close" aria-label="Close">&times;</button>
+  </div>
+  <div class="drawer-body">
+    <div class="empty" id="d-missing"></div>
+    <section id="d-main">
+      <h3>Body</h3>
+      <pre class="body" id="d-body"></pre>
+      <div class="meta" id="d-meta"></div>
+      <h3>Receipts</h3>
+      <div id="d-receipts"></div>
+      <h3 id="d-parent-h">The message this answers</h3>
+      <div id="d-parent"></div>
+      <h3 id="d-replies-h">Replies <span class="count" id="d-replies-n"></span></h3>
+      <div id="d-replies"></div>
+    </section>
+    <!-- A package, when it is what the drawer shows. -->
+    <section id="d-package">
+      <h3>Specification</h3>
+      <pre class="body" id="d-pkg-spec"></pre>
+      <h3 id="d-pkg-note-h">The note</h3>
+      <div class="reply" id="d-pkg-note"><div class="h mono"></div><div class="b"></div></div>
+      <div class="empty" id="d-pkg-note-absent">No note yet: the assignee writes one at milestones and before a long task.</div>
+      <h3>Paths <span class="count" id="d-pkg-paths-n"></span></h3>
+      <div id="d-pkg-paths"></div>
+      <h3>History <span class="count" id="d-pkg-history-n"></span></h3>
+      <div id="d-pkg-history"></div>
+    </section>
+  </div>
+</aside>
+
+<dialog id="confirm" class="dlg" aria-labelledby="confirm-title">
+  <div class="dlg-pad">
+    <h3 id="confirm-title"></h3>
+    <div id="confirm-text"></div>
+    <label id="confirm-reason-label" hidden>Reason
+      <input id="confirm-reason" type="text" autocomplete="off">
+    </label>
+    <label id="confirm-type-label" hidden>Type <b id="confirm-type-what" class="mono"></b> to confirm
+      <input id="confirm-type" type="text" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="form-error" id="confirm-error" role="alert"></div>
+    <div class="dlg-actions">
+      <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+      <button type="button" class="btn danger" id="confirm-ok"></button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="key-dialog" class="dlg" aria-labelledby="key-title">
+  <div class="dlg-pad">
+    <h3 id="key-title"></h3>
+    <p id="key-extra"></p>
+    <p class="warn-text">AgentHex keeps only a hash of this key and will not show it again. Copy it now: once this is closed, a key that was not copied can only be replaced by rotating it.</p>
+    <div class="key-row">
+      <input id="key-value" class="key" type="text" readonly spellcheck="false" aria-label="The bus key">
+      <button type="button" class="btn" id="key-copy">Copy</button>
+    </div>
+    <p class="hint" id="key-copy-hint"></p>
+    <p>To add a member, start a session on a platform and give that agent this key and the role it should take.</p>
+    <div class="dlg-actions">
+      <button type="button" class="btn primary" id="key-done">I have saved it</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- The skeleton of each page. A route puts a fresh copy of one of these into #view; everything
+     that comes from a bus is put into it by app.js, as text. -->
+<template id="tpl-panel">
+  <section class="card">
+    <div class="platform-line" id="platform-line">
+      <span class="led" id="platform-led"></span>
+      <span class="state" id="platform-state">Loading&hellip;</span>
+      <span class="part" id="platform-pid" hidden>process <b class="mono"></b></span>
+      <span class="part" id="platform-version" hidden>version <b class="mono"></b></span>
+      <span class="part" id="platform-beat" hidden>last beat <b class="mono"></b></span>
+      <span class="note" id="platform-note" hidden>While AgentHex is not running every bus is stopped: nothing on a bus changes until it is running again.</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Buses <span class="count" id="buses-count">0</span></h2>
+    <div class="empty" id="buses-empty">Loading&hellip;</div>
+    <div class="scroll" id="buses-table" hidden>
+      <table class="list">
+        <colgroup><col><col class="c-state"><col class="c-members"><col class="c-made"><col class="c-acts"></colgroup>
+        <thead>
+          <tr><th scope="col">Workspace</th><th scope="col">State</th><th scope="col">Members</th><th scope="col">Made</th><th scope="col"><span class="sr">Actions</span></th></tr>
+        </thead>
+        <tbody id="buses-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Make a bus</h2>
+    <form class="form pad" id="make-form" autocomplete="off">
+      <label for="make-workspace">Workspace</label>
+      <div class="row">
+        <input id="make-workspace" name="workspace" type="text" class="mono" spellcheck="false" placeholder="D:\work\demo">
+        <button type="submit" class="btn primary" id="make-submit">Make a bus</button>
+      </div>
+      <div class="hint">The absolute path of a folder that exists. The bus is made in a folder named <code>.agenthex</code> inside it, and a workspace holds at most one bus.</div>
+    </form>
+    <div class="form-error" id="make-error" role="alert"></div>
+  </section>
+
+  <footer class="foot">The page asks AgentHex on this machine while the tab is visible, and nothing from anywhere else.</footer>
+</template>
+
+<template id="tpl-bus">
+  <div class="banner" id="bus-banner" role="alert" hidden></div>
+
+  <div class="summary">
+    <div class="stat"><span class="k">On the bus</span><span class="v"><span id="sum-members">&ndash;</span> <small id="sum-members-sub"></small></span></div>
+    <div class="stat"><span class="k">Present</span><span class="v" id="sum-present">&ndash;</span></div>
+    <div class="stat" id="stat-unreachable"><span class="k">Unreachable</span><span class="v" id="sum-unreachable">&ndash;</span></div>
+    <div class="stat"><span class="k">Waiting for a vote</span><span class="v" id="sum-proposals">&ndash;</span></div>
+    <div class="stat"><span class="k">Waiting for an answer</span><span class="v" id="sum-asks">&ndash;</span></div>
+    <div class="stat" id="stat-warnings"><span class="k">Warnings issued</span><span class="v" id="sum-warnings">&ndash;</span></div>
+  </div>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card">
+        <h2>Roster <span class="count" id="roster-count">0</span><span class="hint">quiet: how long since the member was last seen, against the interval it declared</span></h2>
+        <div id="roster"></div>
+        <div class="empty" id="roster-empty">Loading&hellip;</div>
+      </section>
+
+      <section class="card" id="packages-card">
+        <h2>Packages <span class="count" id="packages-count">0</span><span class="hint">work to be handed over &middot; taken by a member's own call, never imposed</span></h2>
+        <div class="split">
+          <div class="pkg-side">
+            <div class="empty" id="packages-empty">Loading&hellip;</div>
+            <div class="scroll" id="packages-table" hidden>
+              <!-- A fixed layout with these widths: a long title or note gives way, the state never. -->
+              <table class="list pkg">
+                <colgroup><col class="c-num"><col><col class="c-state"><col class="c-who"><col class="c-held"><col class="c-delivery"></colgroup>
+                <thead>
+                  <tr><th scope="col">#</th><th scope="col">Package</th><th scope="col">State</th><th scope="col">Asked for by</th><th scope="col">Named to, or held by</th><th scope="col">Delivery</th></tr>
+                </thead>
+                <tbody id="packages-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="locks">
+            <div class="locks-h">Locks <span class="count" id="locks-count">0</span><span class="hint">cooperative records: they stop nobody</span></div>
+            <div id="locks"></div>
+            <div class="empty" id="locks-empty">Loading&hellip;</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="log-card">
+        <h2>Message log <span class="count" id="log-count">0</span><span class="hint">filled mark: acknowledged &middot; hollow: not yet &middot; click a message to read its thread</span></h2>
+        <div class="filters">
+          <select id="f-role" class="mono" aria-label="Filter by role"></select>
+          <select id="f-kind" class="mono" aria-label="Filter by kind"></select>
+          <select id="f-tag" class="mono" aria-label="Filter by tag"></select>
+          <input id="f-q" type="search" placeholder="Search bodies" aria-label="Search bodies">
+        </div>
+        <div class="scroll">
+          <table class="flow">
+            <thead>
+              <tr><th scope="col">Time</th><th scope="col">Kind</th><th scope="col">From &rarr; to</th><th scope="col">Message</th><th scope="col">Receipts</th></tr>
+            </thead>
+            <tbody id="log-body"></tbody>
+          </table>
+        </div>
+        <div class="empty" id="log-empty">Loading&hellip;</div>
+        <div class="foot" id="log-foot" hidden><span id="log-foot-text"></span><button type="button" class="btn small" id="log-more">Load more</button></div>
+      </section>
+
+      <section class="card">
+        <h2>Timeline <span class="hint">one lane per sender &middot; a hollow dot still has a recipient that has not acknowledged</span></h2>
+        <div class="tl-wrap" id="timeline"></div>
+        <div class="empty" id="timeline-empty">Loading&hellip;</div>
+      </section>
+
+      <details class="card metrics" id="metrics">
+        <summary>Figures and advice</summary>
+        <div class="empty" id="metrics-status" role="status">Loading&hellip;</div>
+        <div class="metrics-content" id="metrics-content" hidden></div>
+      </details>
+    </div>
+
+    <div class="col">
+      <section class="card">
+        <h2>Waiting <span class="count" id="waiting-count">0</span></h2>
+        <div class="empty" id="waiting-empty">Loading&hellip;</div>
+        <div class="group" id="waiting-proposals" hidden>
+          <div class="group-h">Proposals awaiting votes <span class="count" id="proposals-count">0</span></div>
+          <div id="proposals"></div>
+        </div>
+        <div class="group" id="waiting-asks" hidden>
+          <div class="group-h">Asks awaiting answers <span class="count" id="asks-count">0</span></div>
+          <div id="asks"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Warnings <span class="count" id="warnings-count">0</span><span class="hint">issued by the System, each once</span></h2>
+        <div id="warnings"></div>
+        <div class="empty" id="warnings-empty">Loading&hellip;</div>
+        <div class="empty" id="warnings-more" hidden></div>
+      </section>
+
+      <section class="card">
+        <h2>Next deadlines <span class="count" id="deadlines-count">0</span></h2>
+        <div id="deadlines"></div>
+        <div class="empty" id="deadlines-empty">Loading&hellip;</div>
+      </section>
+
+      <section class="card">
+        <h2>The owner's commands</h2>
+        <div class="cmd">
+          <div class="cmd-text" id="close-text"></div>
+          <button type="button" class="btn danger" id="close-bus">Close the bus&hellip;</button>
+        </div>
+        <div class="cmd">
+          <div class="cmd-text">A new key for joining. The old key stops working at once; members already on the bus keep working.</div>
+          <button type="button" class="btn" id="rotate-key">Rotate the key&hellip;</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Settings <span class="hint">a change is announced to every member</span></h2>
+        <div id="settings"></div>
+      </section>
+    </div>
+  </div>
+
+  <footer class="foot">The page shows what the bus records and what the System has issued. It asks AgentHex on this machine while the tab is visible, and nothing from anywhere else.</footer>
+</template>
+
+<noscript><div class="banner">This page needs JavaScript: everything on it is asked from AgentHex on this machine.</div></noscript>
+<script src="/app.js" defer></script>
+</body>
+</html>

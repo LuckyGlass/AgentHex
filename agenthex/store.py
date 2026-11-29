@@ -19,7 +19,7 @@ from agenthex.errors import HexError
 DB_FILE = "bus.sqlite3"
 SCHEMA_VERSION = 1
 
-# Member states. A member that is `away` is present: `away` is a mark, not a state.
+# Member states. A member that is `busy` is present: `busy` is a mark, not a state.
 PRESENT = "present"
 UNREACHABLE = "unreachable"
 LEFT = "left"
@@ -68,6 +68,7 @@ CREATE TABLE members (
     poll_interval_ms INTEGER NOT NULL,
     state TEXT NOT NULL,
     last_seen_ms INTEGER NOT NULL,
+    -- Private legacy column names: the public mark is busy (D69, I77).
     away_until_ms INTEGER,
     away_note TEXT,
     credential_hash TEXT NOT NULL,

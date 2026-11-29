@@ -322,7 +322,7 @@ def test_a_successor_who_retakes_a_return_is_the_same_assignee(bus: Bus) -> None
     assert (result["returned_late"], result["returned_then_taken_by_another"]) == (1, 0)
 
 
-def test_probes_away_declarations_and_presence_advice(bus: Bus) -> None:
+def test_probes_busy_declarations_and_presence_advice(bus: Bus) -> None:
     add_member(bus, "coder", poll_interval_ms=SECOND)
     add_member(bus, "reviewer", poll_interval_ms=SECOND)
     bus.tick(SECOND)
@@ -330,14 +330,14 @@ def test_probes_away_declarations_and_presence_advice(bus: Bus) -> None:
     bus.tick(SECOND)
     bus.tick(SECOND)
     bus.inbox("coder")
-    bus.call("away", "--as", "coder", "1m")
-    bus.call("away", "--as", "coder", "1h")
+    bus.call("busy", "--as", "coder", "1m")
+    bus.call("busy", "--as", "coder", "1h")
     assert figures(bus)["presence"] == {
         "probes": 3, "probes_answered": 1, "unreachable": 2, "came_back": 1,
-        "away_declared": 2, "away_cut_to_cap": 1,
+        "busy_declared": 2, "busy_cut_to_cap": 1,
     }
     check_advice(bus, "probe_factor", "too_eager", "advice.came_back_share", 2, 1)
-    check_advice(bus, "away_max", "too_small", "advice.too_short_share", 2, 1)
+    check_advice(bus, "busy_max", "too_small", "advice.too_short_share", 2, 1)
 
 
 def test_warnings_are_counted_by_structured_kind(bus: Bus) -> None:

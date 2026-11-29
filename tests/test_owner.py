@@ -86,7 +86,7 @@ def test_key_rotate_prints_a_new_key_once_and_members_keep_working(bus: Bus) -> 
     assert bus_facts(bus)[-1] == ("key.rotated", "bus")
     # Admitted members keep working: their credentials are their own (D04).
     assert attempt(bus, "roster", "--as", "coder")[0] == 0
-    assert bus.call("away", "--as", "coder", "5m")["role"] == "coder"
+    assert bus.call("busy", "--as", "coder", "5m")["role"] == "coder"
 
 
 def test_the_old_key_no_longer_works_for_a_join_request(bus: Bus) -> None:
@@ -116,16 +116,16 @@ def test_a_changed_setting_is_announced_to_every_present_member(bus: Bus) -> Non
     add_member(bus, "ghost", state="unreachable")
     bus.tick(MINUTE)
 
-    out = bus.call("config", "set", "away_max", "45m")
+    out = bus.call("config", "set", "busy_max", "45m")
 
-    assert out == {"ok": True, "key": "away_max", "value": 45 * MINUTE}
+    assert out == {"ok": True, "key": "busy_max", "value": 45 * MINUTE}
     notices = told(bus, "notice")
     assert len(notices) == 1
     notice = notices[0]
     assert (notice["sender_member_id"], notice["to"]) == (None, ["coder", "planner"])
-    assert (notice["about"], notice["created_ms"]) == ("setting:away_max", bus.clock.now())
-    assert "away_max" in notice["body"] and "45m" in notice["body"]
-    assert ("config.changed", "setting:away_max") in [
+    assert (notice["about"], notice["created_ms"]) == ("setting:busy_max", bus.clock.now())
+    assert "busy_max" in notice["body"] and "45m" in notice["body"]
+    assert ("config.changed", "setting:busy_max") in [
         (e["kind"], e["ref"]) for e in bus.sql("SELECT * FROM events")
     ]
 
@@ -316,7 +316,7 @@ def test_log_shows_the_whole_log_with_receipts(bus: Bus) -> None:
         "send", "--as", "planner", "--to", "coder,reviewer", "--kind", "question", "--body", "second"
     )["msg_id"]
     bus.tick(MINUTE)
-    bus.call("config", "set", "away_max", "45m")
+    bus.call("config", "set", "busy_max", "45m")
     notice = bus.sql("SELECT id FROM messages WHERE kind = 'notice'")[0]["id"]
     bus.call("ack", "--as", "coder", "--msg-id", first, "--note", "seen")
 
@@ -338,7 +338,7 @@ def test_log_shows_the_whole_log_with_receipts(bus: Bus) -> None:
     assert (listed[2]["sender"], listed[2]["kind"], listed[2]["about"]) == (
         "System",
         "notice",
-        "setting:away_max",
+        "setting:busy_max",
     )
     assert bus.call("log") == {"ok": True, "messages": listed}  # a read: the same again
 

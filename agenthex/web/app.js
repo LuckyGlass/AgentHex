@@ -1,0 +1,2749 @@
+/*
+ * AgentHex pages: the control panel above every bus, and the panel of one bus.
+ *
+ * How the page is kept safe and calm:
+ *
+ * - Everything that comes from a bus is put on the page as text (text nodes, `textContent`,
+ *   option values), never as markup. A body is text that an agent wrote.
+ * - The page asks AgentHex, on its own origin and nobody else, every 1.5 s while the tab is
+ *   visible. One request is in flight at a time and is given up after a timeout, so that a slow
+ *   answer never piles up on the next one.
+ * - The page is updated in place. There is one node per message, member, setting and deadline,
+ *   kept for as long as it has the same key, and a value is written again only when it changed:
+ *   a refresh does not rebuild what the owner is reading, and nothing flickers.
+ */
+
+"use strict";
+
+(() => {
+  // ===== what is fixed =====
+
+  const PERIOD_MS = 1500;            // the poll, while the tab is visible
+  const TIMEOUT_MS = 10000;          // an answer that takes longer is given up on
+  const COMMAND_TIMEOUT_MS = 30000;
+  const LOG_LIMIT = 200;             // the messages shown until the owner asks for more
+  const TOKEN_HEADER = "X-AgentHex-Token";
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SYSTEM = "System";
+  const MINUTE = 60000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  // The platform puts the token of this page here before it is served (I14).
+  const TOKEN = (document.querySelector('meta[name="agenthex-token"]') || {}).content || "";
+
+  const KNOWN_KINDS = ["question", "report", "join-request", "end-proposal", "probe", "warning", "notice", "offer"];
+  const STATES = ["open", "closing", "closed", "present", "unreachable", "busy", "offered", "taken", "delivered"];
+  const DURATION_KEYS = ["ask_hold", "vote_due", "vote_hard_due", "offer_due", "offer_hard_due", "delivery_hard_due", "busy_max"];
+  const METRICS_PERIOD_MS = 10000;
+
+  // What a deadline does when it is due (plan section 6.3), for the owner to read.
+  const RULES = new Map(Object.entries({
+    "member.quiet": "send a quiet member a probe",
+    "probe.expire": "mark the member unreachable if its probe is still unanswered",
+    "vote.due": "warn a member that has not voted",
+    "vote.hard_due": "withdraw the proposal",
+    "ask.due": "warn that an answer is overdue",
+    "ask.hold": "end the hold on an ask",
+    "ask.hard_due": "withdraw what is unanswered",
+    "offer.due": "warn a member that has not taken a package",
+    "offer.hard_due": "end the round of offering",
+    "delivery.due": "warn that a delivery is overdue",
+    "delivery.hard_due": "return a package to open",
+  }));
+
+  const TICK_STEPS = [1000, 2000, 5000, 10000, 15000, 30000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE,
+    15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY];
+
+  const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
+
+  // ===== small helpers =====
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+
+  function el(tag, className, value) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined && value !== null) node.textContent = String(value);
+    return node;
+  }
+
+  function svgEl(tag, className) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (className) node.setAttribute("class", className);
+    return node;
+  }
+
+  /** Make `value` the only text of `node`, and touch the page only when it changed. `node` holds
+   * that one text node and nothing else. */
+  function text(node, value) {
+    const wanted = value === undefined || value === null ? "" : String(value);
+    const only = node.firstChild;
+    if (only !== null && only.nodeType === 3 && only.nextSibling === null) {
+      if (only.data !== wanted) only.data = wanted;
+    } else if (node.textContent !== wanted) {
+      node.textContent = wanted;
+    }
+  }
+
+  function attr(node, name, value) {
+    const wanted = String(value);
+    if (node.getAttribute(name) !== wanted) node.setAttribute(name, wanted);
+  }
+
+  function show(node, visible) {
+    node.hidden = !visible;
+  }
+
+  function flag(node, name, on) {
+    node.classList.toggle(name, Boolean(on));
+  }
+
+  /** Keep the children of `parent` one for one with `items`, in their order. A child that has the
+   * same key is kept where it is and handed to `update`; one without an item is removed. */
+  function sync(parent, items, keyOf, make, update) {
+    const keyed = parent._keyed || (parent._keyed = new Map());
+    const live = new Set();
+    let cursor = parent.firstChild;
+    for (const item of items) {
+      const key = keyOf(item);
+      live.add(key);
+      let node = keyed.get(key);
+      if (node === undefined) {
+        node = make(item);
+        keyed.set(key, node);
+      }
+      update(node, item);
+      if (node === cursor) cursor = cursor.nextSibling;
+      else parent.insertBefore(node, cursor);
+    }
+    while (cursor !== null) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
+    }
+    for (const key of Array.from(keyed.keys())) {
+      if (!live.has(key)) keyed.delete(key);
+    }
+  }
+
+  const flatten = (body) => body.replace(/\s+/g, " ").trim();
+  /** Whether a message was fetched: `undefined` while it is looked for, `false` when there is none. */
+  const isMessage = (value) => value !== undefined && value !== null && value !== false;
+
+  function setKind(node, label, kind) {
+    const name = "kind " + kindClass(kind);
+    if (node._name !== name) {
+      node._name = name;
+      node.className = name;
+    }
+    text(label, kind);
+  }
+
+  /** A class per kind, for its colour. A kind is a name the owner may have added, so it is never
+   * put into a class as it stands: the known ones have a colour, the others share five. */
+  function kindClass(kind) {
+    if (KNOWN_KINDS.includes(kind)) return "k-" + kind;
+    let hash = 0;
+    for (const ch of kind) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+    return "k-x" + (hash % 5);
+  }
+
+  function setPill(pill, label, state, prefix = "st-") {
+    const name = STATES.includes(state) ? state : "unknown";
+    if (pill._state !== prefix + name) {
+      pill._state = prefix + name;
+      pill.className = "pill " + prefix + name;
+    }
+    text(label, name);
+  }
+
+  // ===== time, as the owner reads it =====
+
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  /** An ISO instant from AgentHex as milliseconds, or null when there is none. */
+  function moment(iso) {
+    if (typeof iso !== "string" || iso === "") return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  /** A time of day with seconds when it is today, otherwise day, month and minute. */
+  function fmtClock(ms) {
+    if (ms === null) return "\u2013";
+    const d = new Date(ms);
+    if (d.toDateString() === new Date().toDateString()) {
+      return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+    }
+    return pad2(d.getDate()) + " " + MONTHS[d.getMonth()] + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  function fmtFull(ms) {
+    if (ms === null) return "";
+    const d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
+      + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
+  /** A moment some time ago: `today 14:02`, `25 Nov 14:02`, `25 Nov 2025 14:02`. */
+  function fmtStamp(ms) {
+    const d = new Date(ms);
+    const now = new Date();
+    const time = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    if (d.toDateString() === now.toDateString()) return "today " + time;
+    const day = pad2(d.getDate()) + " " + MONTHS[d.getMonth()];
+    return d.getFullYear() === now.getFullYear() ? day + " " + time : day + " " + d.getFullYear() + " " + time;
+  }
+
+  /** A span, short and steady: `12s`, `5m`, `1h05m`, `2d03h`. Whole minutes once past one, so
+   * that a figure does not change on every poll. */
+  function fmtDur(ms) {
+    if (!(ms > 0)) return "0s";
+    if (ms < MINUTE) return Math.floor(ms / 1000) + "s";
+    if (ms < HOUR) return Math.floor(ms / MINUTE) + "m";
+    if (ms < DAY) {
+      const minutes = Math.floor((ms % HOUR) / MINUTE);
+      return Math.floor(ms / HOUR) + "h" + (minutes ? pad2(minutes) + "m" : "");
+    }
+    const hours = Math.floor((ms % DAY) / HOUR);
+    return Math.floor(ms / DAY) + "d" + (hours ? pad2(hours) + "h" : "");
+  }
+
+  /** When something is due: `in 3m`, `2m ago`, or `now`. */
+  function fmtRel(ms, now) {
+    const gap = ms - now;
+    if (Math.abs(gap) < 1000) return "now";
+    return gap > 0 ? "in " + fmtDur(gap) : fmtDur(-gap) + " ago";
+  }
+
+  // ===== asking AgentHex =====
+
+  class ApiError extends Error {
+    constructor(status, error) {
+      const known = error !== null && typeof error === "object" ? error : {};
+      super(known.message || "AgentHex answered with HTTP " + status + " and no message.");
+      this.name = "ApiError";
+      this.status = status;
+      this.code = typeof known.code === "string" ? known.code : "";
+      this.details = known.details;
+    }
+  }
+
+  const TIMED_OUT = new Error("AgentHex did not answer within " + TIMEOUT_MS / 1000 + " s");
+  TIMED_OUT.name = "TimeoutError";
+
+  function describeError(err) {
+    if (err instanceof ApiError) {
+      // The code is data the owner can quote; `no_answer` says nothing the message has not said.
+      return err.message + (err.code !== "" && err.code !== "no_answer" ? " [" + err.code + "]" : "");
+    }
+    if (err === TIMED_OUT) return err.message;
+    return "AgentHex answered in a way the page could not read"
+      + (err && err.message ? " (" + err.message + ")" : "");
+  }
+
+  const withQuery = (path, params) => path + "?" + new URLSearchParams(params);
+
+  /** One request to AgentHex. A `body` makes it a POST, and a change carries the token of this page. */
+  async function call(path, { body, signal } = {}) {
+    const headers = { Accept: "application/json" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      headers[TOKEN_HEADER] = TOKEN;
+    }
+    let response;
+    try {
+      response = await fetch(path, {
+        method: body === undefined ? "GET" : "POST",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+        cache: "no-store",
+        credentials: "same-origin",
+        // The page talks to its own origin and to nobody else, not even by being sent elsewhere.
+        redirect: "error",
+      });
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;       // abandoned on purpose: stop or timeout
+      throw new ApiError(0, {
+        code: "no_answer",
+        message: "the connection was refused or closed, so AgentHex may have been stopped",
+      });
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+    }
+    if (!response.ok || !data || data.ok !== true) {
+      const error = data && typeof data.error === "object" && data.error !== null ? data.error
+        : { code: "not_json", message: "AgentHex answered with something that is not JSON (HTTP " + response.status + ")." };
+      throw new ApiError(response.status, error);
+    }
+    return data;
+  }
+
+  /** A POST of the owner's. It is never abandoned when the view changes: the owner asked for it
+   * and is told how it ended. */
+  async function post(path, body) {
+    const controller = new AbortController();
+    const guard = setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
+    try {
+      return await call(path, { body, signal: controller.signal });
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new ApiError(0, { code: "no_answer", message: "AgentHex did not answer within " + COMMAND_TIMEOUT_MS / 1000 + " s, so it is not known whether the change was made." });
+      }
+      throw err;
+    } finally {
+      clearTimeout(guard);
+    }
+  }
+
+  const command = (w, args) => post("/api/bus/command", { w, args });
+
+  // ===== the poll =====
+
+  class Poller {
+    constructor(work, answered, failed) {
+      this.work = work;
+      this.answered = answered;
+      this.failed = failed;
+      this.active = false;
+      this.paused = false;
+      this.again = false;
+      this.timedOut = false;
+      this.timer = 0;
+      this.controller = null;
+    }
+
+    start() {
+      this.active = true;
+      this.cycle(true);
+    }
+
+    stop() {
+      this.active = false;
+      this.again = false;
+      clearTimeout(this.timer);
+      this.timer = 0;
+      if (this.controller !== null) this.controller.abort();
+    }
+
+    /** Ask for the next answer at once, in place of the one that was due: after a command, or
+     * on coming back to the tab. A request in flight is never piled on: the next one follows it. */
+    kick() {
+      if (!this.active) return;
+      if (this.controller !== null) {
+        this.again = true;
+        return;
+      }
+      clearTimeout(this.timer);
+      this.timer = 0;
+      this.cycle();
+    }
+
+    /** A hidden tab is not polled again: no timer runs while nobody looks. A request that is
+     * already in flight is left to finish, and what it brings is shown, so that a page which was
+     * opened out of sight has its data when the owner comes to it. */
+    suspend() {
+      this.paused = true;
+      clearTimeout(this.timer);
+      this.timer = 0;
+    }
+
+    resume() {
+      this.paused = false;
+      this.kick();
+    }
+
+    async cycle(first = false) {
+      if (!this.active || this.paused || this.controller !== null) return;
+      // The first answer is asked for whatever the visibility is. What follows it waits for the
+      // tab to be visible: some panes report `hidden` while they are plain to see.
+      if (document.visibilityState !== "visible" && !first) return;
+      const mine = this.controller = new AbortController();
+      this.timedOut = false;
+      const guard = setTimeout(() => {
+        this.timedOut = true;
+        mine.abort();
+      }, TIMEOUT_MS);
+      let delay = PERIOD_MS;
+      try {
+        const hint = await this.work(mine.signal);
+        if (Number.isFinite(hint) && hint >= 0) delay = hint;
+        if (this.active && !this.paused && this.controller === mine) this.answered();
+      } catch (err) {
+        if (this.active && this.controller === mine) this.failed(this.timedOut ? TIMED_OUT : err);
+      } finally {
+        clearTimeout(guard);
+        if (this.controller === mine) this.controller = null;
+      }
+      if (!this.active || this.paused) return;
+      // Hidden: nothing more is asked until the tab is seen again, and then it is asked at once.
+      if (document.visibilityState !== "visible") return;
+      if (this.again) {
+        this.again = false;
+        delay = 0;
+      }
+      this.timer = setTimeout(() => {
+        this.timer = 0;
+        this.cycle();
+      }, delay);
+    }
+  }
+
+  let poller = null;
+  const health = { ok: false, at: 0, error: "" };
+
+  function startPolling(work) {
+    health.ok = false;
+    health.at = 0;
+    health.error = "";
+    renderPoll();
+    poller = new Poller(work, pollAnswered, pollFailed);
+    poller.start();
+  }
+
+  function stopPolling() {
+    if (poller !== null) poller.stop();
+    poller = null;
+  }
+
+  function renderPoll() {
+    const node = $("#poll");
+    flag(node, "bad", health.error !== "");
+    if (health.error !== "") {
+      text(node, health.ok
+        ? "Last answer " + fmtClock(health.at) + ". Not answering since: " + health.error + ". Trying again."
+        : "AgentHex is not answering: " + health.error + ". Trying again.");
+    } else if (health.ok) {
+      text(node, "Updated " + fmtClock(health.at));
+    } else {
+      text(node, "Connecting\u2026");
+    }
+  }
+
+  function pollAnswered() {
+    health.ok = true;
+    health.at = Date.now();
+    health.error = "";
+    renderPoll();
+    if (route !== null && route.view === "bus" && bus !== null) show($("#bus-banner"), false);
+  }
+
+  /** A failure is said once, in words, and stays while it lasts; the page keeps trying. */
+  function pollFailed(err) {
+    const why = describeError(err);
+    if (health.error !== why) {
+      health.error = why;
+      renderPoll();
+    }
+    if (route === null) return;
+    if (route.view === "panel") {
+      if (panelData === null) {
+        text($("#buses-empty"), "The buses are not loaded: AgentHex has not answered this page yet.");
+        text($("#platform-state"), "Not known yet");
+        flag($("#platform-led"), "off", true);
+      }
+      return;
+    }
+    if (bus !== null && bus.status === null && !bus.loaded) {
+      const link = el("a", "", "All buses");
+      link.href = "#/";
+      const banner = $("#bus-banner");
+      show(banner, true);
+      banner.replaceChildren("Nothing is loaded from this bus yet: " + why + " The page keeps trying.", link);
+      setPlaceholders("Not loaded yet.");
+    }
+  }
+
+  function setPlaceholders(value) {
+    for (const id of ["roster-empty", "packages-empty", "locks-empty", "log-empty", "timeline-empty", "waiting-empty", "warnings-empty", "deadlines-empty", "metrics-status"]) {
+      text($("#" + id), value);
+    }
+  }
+
+  // ===== notices and dialogs =====
+
+  function notice(message, kind = "ok") {
+    $("#notice").className = "notice " + kind;
+    text($("#notice-text"), message);
+    show($("#notice"), true);
+  }
+
+  function hideNotice() {
+    show($("#notice"), false);
+  }
+
+  const confirmState = { resolve: null, action: null, busy: false, type: null, label: "" };
+
+  /** Ask the owner to confirm something, with a reason and a typed name where the command wants
+   * them. `action` is the request that follows. It is run from the dialog, so that a refusal is
+   * read where it can be put right. Resolves to whether the action was carried out. */
+  function confirmDialog({ title, paragraphs = [], ok = "Confirm", reason = null, type = null }, action) {
+    return new Promise((resolve) => {
+      const dialog = $("#confirm");
+      if (dialog.open) {
+        resolve(false);
+        return;
+      }
+      const typed = type === undefined ? null : type;
+      Object.assign(confirmState, { resolve, action, busy: false, type: typed, label: ok });
+      text($("#confirm-title"), title);
+      // Written once per opening, not on a poll.
+      $("#confirm-text").replaceChildren(...paragraphs.map((p) => el("p", typeof p === "object" && p !== null ? "path" : "", typeof p === "object" && p !== null ? p.path : p)));
+      text($("#confirm-error"), "");
+      const wantsReason = reason !== null;
+      show($("#confirm-reason-label"), wantsReason);
+      $("#confirm-reason").value = "";
+      attr($("#confirm-reason"), "placeholder", wantsReason && reason.placeholder ? reason.placeholder : "");
+      show($("#confirm-type-label"), typed !== null);
+      text($("#confirm-type-what"), typed === null ? "" : typed);
+      $("#confirm-type").value = "";
+      setConfirmBusy(false);
+      dialog.showModal();
+      (wantsReason ? $("#confirm-reason") : typed !== null ? $("#confirm-type") : $("#confirm-ok")).focus();
+    });
+  }
+
+  function closeConfirm(value) {
+    const state = confirmState;
+    if (state.resolve === null || state.busy) return;
+    const resolve = state.resolve;
+    state.resolve = null;
+    state.action = null;
+    const dialog = $("#confirm");
+    if (dialog.open) dialog.close();
+    resolve(value);
+  }
+
+  function setConfirmBusy(busy) {
+    const ok = $("#confirm-ok");
+    // The typed name is the confirmation (I26): until it is given, the button waits.
+    ok.disabled = busy || (confirmState.type !== null && $("#confirm-type").value.trim() !== confirmState.type);
+    text(ok, busy ? "Working\u2026" : confirmState.label);
+    $("#confirm-cancel").disabled = busy;
+    $("#confirm-reason").disabled = busy;
+    $("#confirm-type").disabled = busy;
+  }
+
+  function bindDialogs() {
+    $("#confirm-cancel").addEventListener("click", () => closeConfirm(false));
+    $("#confirm").addEventListener("cancel", (event) => {
+      // Escape is a no, like Cancel.
+      event.preventDefault();
+      closeConfirm(false);
+    });
+    $("#confirm").addEventListener("close", () => {
+      // Closed by any other way than the buttons: it counts as a no.
+      if (confirmState.resolve !== null) closeConfirm(false);
+    });
+    $("#confirm-type").addEventListener("input", () => setConfirmBusy(confirmState.busy));
+    for (const id of ["confirm-type", "confirm-reason"]) {
+      $("#" + id).addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !$("#confirm-ok").disabled) $("#confirm-ok").click();
+      });
+    }
+    $("#confirm-ok").addEventListener("click", async () => {
+      const state = confirmState;
+      if (state.resolve === null) return;
+      const reasonInput = $("#confirm-reason");
+      if (!$("#confirm-reason-label").hidden && reasonInput.value.trim() === "") {
+        text($("#confirm-error"), "Give a reason to record with this action.");
+        reasonInput.focus();
+        return;
+      }
+      state.busy = true;
+      setConfirmBusy(true);
+      text($("#confirm-error"), "");
+      try {
+        if (state.action !== null) await state.action({ reason: reasonInput.value.trim() });
+        state.busy = false;
+        setConfirmBusy(false);
+        closeConfirm(true);
+      } catch (err) {
+        state.busy = false;
+        setConfirmBusy(false);
+        text($("#confirm-error"), describeError(err));
+      }
+    });
+
+    // The key is shown once (D04). It is dismissed only by its button, never by Escape or by a
+    // click beside it: the owner has to say that it was seen.
+    $("#key-dialog").addEventListener("cancel", (event) => event.preventDefault());
+    $("#key-done").addEventListener("click", () => $("#key-dialog").close());
+    $("#key-copy").addEventListener("click", async () => {
+      const input = $("#key-value");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        text($("#key-copy"), "Copied");
+        text($("#key-copy-hint"), "The key is on the clipboard.");
+      } catch (err) {
+        input.select();
+        text($("#key-copy-hint"), "The browser would not copy it. The key is selected: copy it with Ctrl+C.");
+      }
+    });
+    $("#notice-close").addEventListener("click", hideNotice);
+  }
+
+  function showKey(key, title, extra) {
+    text($("#key-title"), title);
+    text($("#key-extra"), extra === undefined ? "" : extra);
+    $("#key-value").value = typeof key === "string" ? key : "";
+    text($("#key-copy"), "Copy");
+    text($("#key-copy-hint"), "");
+    const dialog = $("#key-dialog");
+    if (!dialog.open) dialog.showModal();
+    $("#key-value").select();
+  }
+
+  // ===== routing on the hash =====
+
+  let route = null;
+  let bus = null;
+  let panelData = null;
+
+  /** `m` names a message the drawer shows, `p` a package. */
+  const busHash = (w, m, p) => "#/bus?w=" + encodeURIComponent(w)
+    + (m === null || m === undefined ? "" : "&m=" + m)
+    + (p === null || p === undefined ? "" : "&p=" + p);
+
+  function parseRoute() {
+    const raw = location.hash.slice(1);
+    const cut = raw.indexOf("?");
+    const path = (cut < 0 ? raw : raw.slice(0, cut)) || "/";
+    const query = new URLSearchParams(cut < 0 ? "" : raw.slice(cut + 1));
+    if (path === "/bus") {
+      const w = query.get("w");
+      const number = (name) => {
+        const value = query.get(name);
+        return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+      };
+      return { view: "bus", w: w === null || w === "" ? null : w, m: number("m"), p: number("p") };
+    }
+    return { view: "panel", w: null, m: null, p: null };
+  }
+
+  function navigate() {
+    const next = parseRoute();
+    if (route !== null && next.view === "bus" && route.view === "bus" && next.w === route.w && bus !== null) {
+      // The same bus: at most the open message changed.
+      route = next;
+      if (next.m !== null) openMessage(next.m);
+      else if (next.p !== null) openPackage(next.p);
+      else closeDrawer();
+      return;
+    }
+    closeDrawer();               // while the old route is still the current one
+    route = next;
+    stopPolling();
+    hideNotice();
+    if (next.view === "bus") showBus(next);
+    else showPanel();
+  }
+
+  /** Put a fresh copy of a page's skeleton in place. It is the page's own markup; nothing from a
+   * bus ever goes in as markup. */
+  function mount(template) {
+    const view = $("#view");
+    view.className = "view view-" + template;
+    view.replaceChildren($("#tpl-" + template).content.cloneNode(true));
+    // Another page starts at its top, wherever the one before was scrolled to.
+    window.scrollTo(0, 0);
+  }
+
+  // ===== the control panel =====
+
+  const destroying = new Set();
+
+  function showPanel() {
+    bus = null;
+    panelData = null;
+    mount("panel");
+    show($("#back"), false);
+    show($("#bus-state"), false);
+    show($("#bus-count"), false);
+    text($("#where"), "Control panel");
+    document.title = "AgentHex";
+    bindPanel();
+    startPolling(panelWork);
+  }
+
+  function bindPanel() {
+    $("#make-form").addEventListener("submit", async (event) => {
+      // The page never navigates: a bus is made by one request.
+      event.preventDefault();
+      const input = $("#make-workspace");
+      const button = $("#make-submit");
+      const workspace = input.value.trim();
+      text($("#make-error"), "");
+      if (workspace === "") return text($("#make-error"), "Give the path of a workspace.");
+      if (!ABSOLUTE_PATH.test(workspace)) {
+        return text($("#make-error"), "Give an absolute path, such as D:\\work\\demo or /home/you/work/demo.");
+      }
+      button.disabled = true;
+      text(button, "Making\u2026");
+      try {
+        const data = await post("/api/buses", { workspace });
+        input.value = "";
+        if (typeof data.key === "string" && data.key !== "") {
+          showKey(data.key, "The key of the new bus", "The bus in " + workspace + " is made. An agent that is to join needs this key.");
+        } else {
+          text($("#make-error"), "The bus is made, but AgentHex sent no key with it. Rotate the key on the bus's panel.");
+        }
+        if (poller !== null) poller.kick();      // the new bus is listed at once
+      } catch (err) {
+        text($("#make-error"), describeError(err));
+      } finally {
+        button.disabled = false;
+        text(button, "Make a bus");
+      }
+    });
+  }
+
+  async function panelWork(signal) {
+    panelData = await call("/api/buses", { signal });
+    renderPanel();
+  }
+
+  function renderPanel() {
+    const data = panelData;
+    const platform = data.platform !== null && typeof data.platform === "object" ? data.platform : {};
+    const buses = Array.isArray(data.buses) ? data.buses : [];
+    const running = platform.running === true;
+
+    flag($("#platform-led"), "off", !running);
+    text($("#platform-state"), running ? "AgentHex is running" : "AgentHex is not running");
+    show($("#platform-note"), !running);
+    showPart("platform-pid", platform.pid);
+    showPart("platform-version", platform.version);
+    // The beat is the clock's: it says whether the part of AgentHex that settles every bus is alive.
+    const beat = typeof platform.beat === "number" ? platform.beat * 1000 : null;
+    show($("#platform-beat"), beat !== null);
+    if (beat !== null) {
+      text($("#platform-beat").lastElementChild, fmtRel(beat, Date.now()));
+      flag($("#platform-beat"), "late", Date.now() - beat > 10000);
+    }
+
+    sync($("#buses-body"), buses, (b) => String(b.workspace), makeBusRow, updateBusRow);
+    text($("#buses-count"), String(buses.length));
+    show($("#buses-table"), buses.length > 0);
+    show($("#buses-empty"), buses.length === 0);
+    text($("#buses-empty"), "There is no bus yet. Give the path of a workspace below to make the first one.");
+  }
+
+  function showPart(id, value) {
+    const node = $("#" + id);
+    const has = value !== null && value !== undefined && value !== "";
+    show(node, has);
+    if (has) text(node.lastElementChild, value);
+  }
+
+  function makeBusRow(entry) {
+    const tr = el("tr");
+    const link = el("a", "ws");
+    const cellWorkspace = el("td");
+    cellWorkspace.append(link);
+    const pillLabel = el("span");
+    const pill = el("span", "pill");
+    pill.append(el("span", "dot"), pillLabel);
+    const cellState = el("td");
+    cellState.append(pill);
+    const total = el("b");
+    const present = el("span");
+    const unreachable = el("span");
+    const cellMembers = el("td", "members");
+    cellMembers.append(total, " on the bus \u00b7 ", present, " present \u00b7 ", unreachable, " unreachable");
+    const made = el("td", "t");
+    const destroy = el("button", "btn small danger", "Destroy\u2026");
+    destroy.type = "button";
+    const workspace = String(entry.workspace);
+    destroy.addEventListener("click", () => destroyBus(workspace));
+    const cellActions = el("td", "acts");
+    cellActions.append(destroy);
+    tr.append(cellWorkspace, cellState, cellMembers, made, cellActions);
+    tr._refs = { link, pill, pillLabel, total, present, unreachable, made, destroy };
+    return tr;
+  }
+
+  function updateBusRow(tr, entry) {
+    const r = tr._refs;
+    const workspace = String(entry.workspace);
+    text(r.link, workspace);
+    r.link.href = busHash(workspace, null);
+    attr(r.link, "title", workspace + "\nOpen the panel of this bus");
+    setPill(r.pill, r.pillLabel, entry.state);
+    const unreachable = Number(entry.unreachable) || 0;
+    text(r.total, Number(entry.members) || 0);
+    text(r.present, Number(entry.present) || 0);
+    text(r.unreachable, unreachable);
+    flag(r.unreachable, "bad", unreachable > 0);
+    const made = typeof entry.added_at === "string" ? moment(entry.added_at) : null;
+    show(r.made, made !== null);
+    if (made !== null) {
+      text(r.made, fmtStamp(made));
+      attr(r.made, "title", "Added to AgentHex at " + fmtFull(made));
+    }
+    // Destroying is offered for a closed bus only: a wrong click can then never remove work in
+    // progress with its whole history (D63).
+    const busy = destroying.has(workspace);
+    show(r.destroy, entry.state === "closed");
+    text(r.destroy, busy ? "Destroying\u2026" : "Destroy\u2026");
+    r.destroy.disabled = busy;
+  }
+
+  async function destroyBus(workspace) {
+    const done = await confirmDialog({
+      title: "Destroy this bus for good?",
+      paragraphs: [
+        { path: workspace },
+        "Only what AgentHex made goes: the bus directory, with every message, receipt and setting. Nothing else in the workspace is touched, and a destroyed bus cannot be brought back.",
+      ],
+      ok: "Destroy it",
+    }, async () => {
+      destroying.add(workspace);
+      try {
+        await post("/api/buses/destroy", { workspace, confirm: true });
+      } finally {
+        destroying.delete(workspace);
+      }
+    });
+    if (done) {
+      notice("The bus in " + workspace + " is destroyed.");
+      if (poller !== null) poller.kick();
+    }
+  }
+
+  // ===== the panel of one bus: state and what is asked =====
+
+  function newBus(w) {
+    return {
+      w,
+      status: null,             // the last answer of /api/bus/status
+      messages: [],             // the loaded messages, oldest first
+      byId: new Map(),
+      extra: new Map(),         // messages outside the loaded window, fetched one at a time for the drawer
+      limit: LOG_LIMIT,
+      last: null,               // the id of the newest message known, or null before the first answer
+      complete: false,          // the whole log is loaded
+      packages: [],             // the packages that have not ended, and the locks, as last answered
+      locks: [],
+      loaded: false,
+      loading: false,
+      metricsAt: -Infinity,
+      filters: { role: "", kind: "", tag: "", q: "" },
+      seen: { roles: new Set(), kinds: new Set(), tags: new Set() },
+      edit: null,               // the setting being changed
+      overrides: {},            // what a command has just set, shown until an answer has it
+      busy: {},                 // the commands in flight
+      drawer: { id: null, wp: null, pkg: null },   // the message or the package on show
+      drawn: "",                // what the drawer last showed
+    };
+  }
+
+  function showBus(next) {
+    bus = null;
+    panelData = null;
+    mount("bus");
+    show($("#back"), true);
+    show($("#bus-state"), false);
+    show($("#bus-count"), false);
+    document.title = "AgentHex";
+    if (next.w === null) {
+      text($("#where"), "No bus was named");
+      const link = el("a", "", "All buses");
+      link.href = "#/";
+      show($("#bus-banner"), true);
+      $("#bus-banner").replaceChildren("The address of this page names no bus. ", link);
+      setPlaceholders("There is nothing to show.");
+      return;
+    }
+    text($("#where"), next.w);
+    attr($("#where"), "title", next.w);
+    document.title = "AgentHex \u00b7 " + next.w;
+    bus = newBus(next.w);
+    bindBus();
+    startPolling(busWork);
+    if (next.m !== null) openMessage(next.m);
+    else if (next.p !== null) openPackage(next.p);
+  }
+
+  function bindBus() {
+    const S = bus;
+    for (const [id, name] of [["f-role", "role"], ["f-kind", "kind"], ["f-tag", "tag"]]) {
+      $("#" + id).addEventListener("change", (event) => {
+        S.filters[name] = event.target.value;
+        flag(event.target, "on", event.target.value !== "");
+        renderLog();
+      });
+    }
+    $("#f-q").addEventListener("input", (event) => {
+      S.filters.q = event.target.value;
+      flag(event.target, "on", event.target.value.trim() !== "");
+      renderLog();
+    });
+    $("#log-more").addEventListener("click", () => {
+      S.limit *= 2;
+      S.loading = true;
+      renderLog();
+      if (poller !== null) poller.kick();
+    });
+    $("#close-bus").addEventListener("click", closeBus);
+    $("#rotate-key").addEventListener("click", rotateKey);
+    $("#metrics").addEventListener("toggle", (event) => {
+      if (event.target.open && poller !== null) {
+        S.metricsAt = -Infinity;
+        poller.kick();
+      }
+    });
+  }
+
+  async function busWork(signal) {
+    const S = bus;
+    let failure = null;
+    const keep = (job) => job.catch((err) => {
+      if (err && err.name === "AbortError") throw err;      // the poll itself was stopped or timed out
+      failure = failure === null ? err : failure;
+    });
+    await Promise.all([
+      keep(call(withQuery("/api/bus/status", { w: S.w }), { signal }).then((data) => {
+        if (bus !== S || signal.aborted) return;
+        takeStatus(S, data);
+        renderStatus();
+      })),
+      keep(fetchLog(S, signal).then(() => {
+        if (bus !== S || signal.aborted) return;
+        S.loaded = true;
+        renderLog();
+        renderAfterLog(S);
+      })),
+    ]);
+    if (failure !== null) throw failure;
+    if (bus === S && !signal.aborted) {
+      await Promise.all([refreshExtras(S, signal), refreshMetrics(S, signal)]);
+    }
+  }
+
+  /** The warnings are read out of the log and counted by the status, and a waiting body is
+   * whole only in the log. The two answers arrive in either order, so whatever depends on both is
+   * drawn again when the log is there. */
+  function renderAfterLog(S) {
+    const status = S.status;
+    if (status === null) return;
+    renderWaiting(Array.isArray(status.proposals) ? status.proposals : [], Array.isArray(status.asks) ? status.asks : []);
+    renderWarnings(Number(status.warnings) || 0);
+    renderDrawer();
+  }
+
+  /** Remember what an answer says, and drop what a command has just set once the answer has it. */
+  function takeStatus(S, data) {
+    S.status = data;
+    const settings = data.settings;
+    for (const key of Object.keys(S.overrides)) {
+      const now = settings !== null && typeof settings === "object" ? settings[key] : undefined;
+      if (describeSetting(key, now) === describeSetting(key, S.overrides[key].value)
+        || Date.now() - S.overrides[key].at > 15000) {
+        delete S.overrides[key];
+      }
+    }
+  }
+
+  function normalise(message) {
+    const at = Date.parse(message.created_at);
+    return {
+      ...message,
+      msg_id: Number(message.msg_id),
+      sender: typeof message.sender === "string" ? message.sender : "",
+      kind: typeof message.kind === "string" ? message.kind : "",
+      body: typeof message.body === "string" ? message.body : "",
+      recipients: Array.isArray(message.recipients) ? message.recipients.map(String) : [],
+      acks: message.acks !== null && typeof message.acks === "object" ? message.acks : {},
+      reply_to: typeof message.reply_to === "number" ? message.reply_to : null,
+      tag: typeof message.tag === "string" && message.tag !== "" ? message.tag : null,
+      outcome: typeof message.outcome === "string" ? message.outcome : null,
+      at: Number.isFinite(at) ? at : null,
+    };
+  }
+
+  function newestIdOf(messages) {
+    let top = null;
+    for (const m of messages) {
+      if (top === null || m.msg_id > top) top = m.msg_id;
+    }
+    return top;
+  }
+
+  /** Bring the loaded window up to date: the newest `limit` messages. The server keeps the
+   * newest when a limit is given and shows them oldest first, so one answer is the whole window,
+   * and "Load more" only raises the limit. */
+  async function fetchLog(S, signal) {
+    const data = await call(withQuery("/api/bus/log", { w: S.w, after: 0, limit: S.limit }), { signal });
+    S.messages = Array.isArray(data.messages) ? data.messages.map(normalise) : [];
+    S.byId = new Map(S.messages.map((m) => [m.msg_id, m]));
+    S.last = newestIdOf(S.messages);
+    // Fewer than the limit were left: that was the whole log.
+    S.complete = S.messages.length < S.limit;
+    S.loaded = true;
+    S.loading = false;
+  }
+
+  /** One message by its id, wherever it stands in the log: for the drawer. Resolves to false
+   * when there is none, and to undefined when it could not be fetched. */
+  async function fetchOne(S, id, signal) {
+    // On its own when the drawer asks for a message, on the poll's signal when the poll does.
+    const own = signal === undefined ? new AbortController() : null;
+    const guard = own === null ? 0 : setTimeout(() => own.abort(), TIMEOUT_MS);
+    try {
+      const data = await call(withQuery("/api/bus/log", { w: S.w, msg_id: id }), { signal: own === null ? signal : own.signal });
+      const found = Array.isArray(data.messages) ? data.messages.map(normalise).find((m) => m.msg_id === id) : null;
+      return found === null || found === undefined ? false : found;
+    } catch (err) {
+      if (own === null && err && err.name === "AbortError") throw err;     // the poll was stopped or timed out
+      return undefined;
+    } finally {
+      clearTimeout(guard);
+    }
+  }
+
+  /** The drawer may show messages older than the loaded window. They are looked for one at a time,
+   * here when they are opened and at every poll while they are open, so that their receipts stay true. */
+  async function refreshExtras(S, signal) {
+    const id = S.drawer.id;
+    if (id === null) return;
+    const open = S.byId.get(id) || S.extra.get(id);
+    const ids = [id];
+    if (isMessage(open) && open.reply_to !== null) ids.push(open.reply_to);
+    await Promise.all(ids.filter((n) => !S.byId.has(n)).map(async (n) => {
+      try {
+        const found = await fetchOne(S, n, signal);
+        if (found !== undefined) S.extra.set(n, found);
+      } catch (err) {
+        if (err && err.name === "AbortError") throw err;
+      }
+    }));
+    if (bus === S) renderDrawer();
+  }
+
+  // ===== the panel of one bus: what is shown =====
+
+  async function refreshMetrics(S, signal) {
+    if (!$("#metrics").open || performance.now() - S.metricsAt < METRICS_PERIOD_MS) return;
+    S.metricsAt = performance.now();
+    try {
+      const data = await call(withQuery("/api/bus/metrics", { w: S.w }), { signal });
+      if (bus === S && !signal.aborted) renderMetrics(data);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (bus === S) {
+        const status = $("#metrics-status");
+        text(status, "Figures could not be loaded. " + describeError(err));
+        show(status, true);
+      }
+    }
+  }
+
+  function metricCounts(title, counts) {
+    const box = el("section", "metric");
+    const list = el("dl");
+    for (const [name, value] of Object.entries(counts)) {
+      if (typeof value !== "number") continue;
+      const row = el("div");
+      row.append(el("dt", "", name.replaceAll("_", " ")), el("dd", "", value));
+      list.append(row);
+    }
+    box.append(el("h3", "", title), list);
+    return box;
+  }
+
+  function metricDistribution(title, distribution) {
+    const box = el("section", "metric");
+    box.append(el("h3", "", title));
+    if (distribution.count === 0) {
+      box.append(el("p", "hint", "No samples yet."));
+      return box;
+    }
+    box.append(el("p", "hint", `${distribution.count} samples · median ${fmtDur(distribution.median_ms)} · p90 ${fmtDur(distribution.p90_ms)}`));
+    let previous = null;
+    for (const [bound, count] of distribution.buckets) {
+      const label = bound === null ? `Over ${fmtDur(previous)}`
+        : previous === null ? `Up to ${fmtDur(bound)}` : `${fmtDur(previous)}–${fmtDur(bound)}`;
+      const bucket = el("div", "metric-bucket");
+      const meter = el("meter");
+      meter.max = distribution.count;
+      meter.value = count;
+      attr(meter, "aria-label", label);
+      bucket.append(el("span", "hint", label), meter, el("span", "mono", count));
+      box.append(bucket);
+      previous = bound;
+    }
+    return box;
+  }
+
+  function renderMetrics({ figures, advice }) {
+    const content = $("#metrics-content");
+    const adviceList = el("section", "");
+    const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+    adviceList.append(el("h3", "", "Advice"));
+    if (advice.length === 0) adviceList.append(el("p", "hint", "No advice for the recorded activity."));
+    for (const item of advice) {
+      const entry = el("div", "reply");
+      entry.append(el("p", "", item.says), el("p", "hint", `${item.rule} Observed ${percent.format(item.share)}. Threshold ${percent.format(item.line)}.`));
+      adviceList.append(entry);
+    }
+
+    const counts = el("div", "metrics-grid");
+    counts.append(metricCounts("Asks", figures.asks), metricCounts("Proposals", figures.proposals),
+      metricCounts("Packages", figures.packages), metricCounts("Presence", figures.presence),
+      metricCounts("Warnings", figures.warnings));
+    for (const [kind, values] of Object.entries(figures.asks.by_kind)) {
+      counts.append(metricCounts(`Asks of kind ${kind}`, values));
+    }
+    const locks = el("section", "metric");
+    locks.append(el("h3", "", "Lock coverage"));
+    if (figures.locks.packages.length === 0) locks.append(el("p", "hint", "No locks held."));
+    for (const item of figures.locks.packages) {
+      const share = item.folder_share === null ? "folder share unavailable" : `${percent.format(item.folder_share)} of its most-locked folder`;
+      locks.append(el("p", "", `Package #${item.wp_id} · ${item.files} paths · ${share}`));
+    }
+    counts.append(locks);
+
+    const timings = el("div", "metrics-grid");
+    timings.append(metricDistribution("Ask to answer", figures.asks.wait),
+      metricDistribution("Ask to first fetch", figures.asks.fetch_delay),
+      metricDistribution("Proposal to pass", figures.proposals.time_to_pass),
+      metricDistribution("Package creation to take", figures.packages.made_to_taken),
+      metricDistribution("Package take to delivery", figures.packages.taken_to_delivered));
+    content.replaceChildren(adviceList, counts, timings);
+    show(content, true);
+    show($("#metrics-status"), false);
+  }
+
+  function renderStatus() {
+    const S = bus;
+    const status = S.status;
+    const info = status.bus !== null && typeof status.bus === "object" ? status.bus : {};
+    const members = Array.isArray(status.members) ? status.members : [];
+    const proposals = Array.isArray(status.proposals) ? status.proposals : [];
+    const asks = Array.isArray(status.asks) ? status.asks : [];
+    const figure = (node, value) => text(node, Number.isFinite(value) ? String(value) : "\u2013");
+    const total = Number(info.members);
+    const present = Number(info.present);
+    const unreachable = Number(info.unreachable);
+    const warnings = Number(status.warnings);
+
+    const workspace = typeof info.workspace === "string" ? info.workspace : S.w;
+    text($("#where"), workspace);
+    attr($("#where"), "title", workspace);
+    document.title = "AgentHex \u00b7 " + workspace;
+    setPill($("#bus-state"), $("#bus-state-text"), info.state);
+    show($("#bus-state"), true);
+    const onBus = Number.isFinite(total) ? total : members.length;
+    show($("#bus-count"), true);
+    text($("#bus-count"), onBus + (onBus === 1 ? " member" : " members"));
+
+    figure($("#sum-members"), onBus);
+    figure($("#sum-present"), Number.isFinite(present) ? present : members.filter((m) => m.state === "present").length);
+    figure($("#sum-unreachable"), Number.isFinite(unreachable) ? unreachable : 0);
+    figure($("#sum-proposals"), proposals.length);
+    figure($("#sum-asks"), asks.length);
+    figure($("#sum-warnings"), warnings);
+    flag($("#stat-unreachable"), "alert", unreachable > 0);
+    flag($("#stat-warnings"), "alert", warnings > 0);
+
+    renderRoster(members, info.state);
+    takePackages(status);
+    renderWaiting(proposals, asks);
+    renderWarnings(warnings);
+    renderDeadlines();
+    renderCommands(info.state);
+    renderSettings();
+    renderDrawer();
+  }
+
+  function probeFactor() {
+    const settings = bus !== null && bus.status !== null ? bus.status.settings : null;
+    const value = settings !== null && typeof settings === "object" ? Number(settings.probe_factor) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : 1;
+  }
+
+  // ---- the roster
+
+  function renderRoster(members, state) {
+    sync($("#roster"), members, (m) => String(m.role), makeMember, updateMember);
+    text($("#roster-count"), String(members.length));
+    const empty = members.length === 0;
+    show($("#roster-empty"), empty);
+    text($("#roster-empty"), state === "closed"
+      ? "Nobody is on this bus: it is closed."
+      : "Nobody has joined yet. To add the first member, start a session on a platform and give that agent the bus key and the role it should take. The key was shown when the bus was made, or when it was last rotated.");
+    // Removal belongs to the owner, with a reason and a confirmation (D16). It has a use while
+    // members are on the bus; a closed bus has none.
+    const ejectable = state === "open" || state === "closing";
+    for (const row of $("#roster").children) show(row._refs.eject, ejectable);
+  }
+
+  function makeMember(member) {
+    const row = el("div", "member");
+    const role = el("div", "role mono");
+    const platform = el("div", "plat");
+    const who = el("div", "who");
+    who.append(role, platform);
+    const pillLabel = el("span");
+    const pill = el("span", "pill");
+    pill.append(el("span", "dot"), pillLabel);
+    const busy = el("span", "pill st-busy");
+    busy.append(el("span", "dot"), el("span", "", "busy"));
+    const stateBox = el("div", "state");
+    stateBox.append(pill, busy);
+    const fill = el("i");
+    const mark = el("u");
+    const bar = el("div", "bar");
+    bar.append(fill, mark);
+    const line = el("div", "lbl");
+    const busyLine = el("div", "lbl busy");
+    const met = el("div", "met");
+    met.append(bar, line, busyLine);
+    const responsibilities = el("div", "resp");
+    const characteristics = el("div", "char");
+    const profile = el("div", "profile");
+    profile.append(responsibilities, characteristics);
+    const eject = el("button", "btn small quiet", "Eject\u2026");
+    eject.type = "button";
+    const roleName = String(member.role);
+    eject.addEventListener("click", () => ejectMember(roleName));
+    const actions = el("div", "acts");
+    actions.append(eject);
+    row.append(who, stateBox, met, profile, actions);
+    row._refs = { role, platform, pill, pillLabel, busy, bar, fill, mark, line, busyLine, responsibilities, characteristics, eject };
+    return row;
+  }
+
+  function updateMember(row, m) {
+    const S = bus;
+    const r = row._refs;
+    const now = Date.now();
+    const state = m.state === "unreachable" ? "unreachable" : "present";
+    const interval = Number(m.poll_interval_ms) > 0 ? Number(m.poll_interval_ms) : 0;
+    const quiet = Math.max(0, Number(m.quiet_for_ms) || 0);
+    const lastSeen = moment(m.last_seen);
+    const busy = m.busy !== null && typeof m.busy === "object" ? moment(m.busy.until) : null;
+    // The bar runs to the moment a member is marked unreachable: its interval, then the probe's
+    // deadline, which is that interval times `probe_factor`. The mark is where a probe goes out.
+    const factor = probeFactor();
+    const scale = interval * (1 + factor);
+    let shown = quiet;
+    let tone = "";
+    let line = "";
+    let busyLine = "";
+    let over = false;
+    if (state === "unreachable") {
+      tone = "bad";
+      line = "quiet " + fmtDur(quiet) + " / interval " + fmtDur(interval)
+        + (lastSeen === null ? "" : " \u00b7 last seen " + fmtClock(lastSeen));
+    } else if (busy !== null) {
+      // A member that is busy is not probed. One interval after the time it declared it is
+      // treated like any other, so the bar is counted from that time.
+      shown = now - busy;
+      tone = "busy";
+      line = shown < 0
+        ? "busy " + fmtDur(-shown) + " more, then " + fmtDur(interval) + " before a probe"
+        : "busy time over " + fmtDur(shown) + " ago \u00b7 interval " + fmtDur(interval);
+      busyLine = (typeof m.busy.note === "string" && m.busy.note !== "" ? m.busy.note + " \u00b7 " : "")
+        + "until " + fmtClock(busy);
+    } else {
+      over = interval > 0 && quiet > interval;
+      tone = over ? "warn" : "";
+      line = "quiet " + fmtDur(quiet) + " / interval " + fmtDur(interval)
+        + (over ? " \u00b7 " + fmtDur(quiet - interval) + " over its interval" : "");
+    }
+
+    text(r.role, m.role);
+    attr(r.role, "title", m.role);
+    text(r.platform, m.platform);
+    setPill(r.pill, r.pillLabel, state);
+    show(r.busy, busy !== null);
+    const width = scale > 0 ? Math.min(1, Math.max(0, shown) / scale) * 100 : state === "unreachable" ? 100 : 0;
+    if (r.fill.style.width !== width.toFixed(2) + "%") r.fill.style.width = width.toFixed(2) + "%";
+    const markAt = 100 / (1 + factor);
+    if (r.mark.style.left !== markAt.toFixed(2) + "%") r.mark.style.left = markAt.toFixed(2) + "%";
+    const barName = "bar" + (tone === "" ? "" : " " + tone);
+    if (r.bar._name !== barName) {
+      r.bar._name = barName;
+      r.bar.className = barName;
+    }
+    text(r.line, line);
+    flag(r.line, "over", over);
+    show(r.busyLine, busyLine !== "");
+    text(r.busyLine, busyLine);
+    attr(r.bar, "title", interval > 0
+      ? "A probe goes out when the bar passes the mark: " + fmtDur(interval) + " without a call."
+      : "This member declared no interval.");
+    show(r.responsibilities, typeof m.responsibilities === "string" && m.responsibilities !== "");
+    text(r.responsibilities, typeof m.responsibilities === "string" ? m.responsibilities : "");
+    show(r.characteristics, typeof m.characteristics === "string" && m.characteristics !== "");
+    text(r.characteristics, typeof m.characteristics === "string" ? m.characteristics : "");
+    // Easy to spot: a stripe for a member over its interval, and for one that is unreachable.
+    flag(row, "over", over);
+    flag(row, "unreachable", state === "unreachable");
+    const ejecting = Boolean(S.busy["eject:" + m.role]);
+    r.eject.disabled = ejecting;
+    text(r.eject, ejecting ? "Ejecting\u2026" : "Eject\u2026");
+  }
+
+  // ---- what is waiting
+
+  function renderWaiting(proposals, asks) {
+    sync($("#proposals"), proposals, (p) => p.msg_id, makeWait, (node, p) => updateWait(node, p, true));
+    sync($("#asks"), asks, (a) => a.msg_id, makeWait, (node, a) => updateWait(node, a, false));
+    text($("#proposals-count"), String(proposals.length));
+    text($("#asks-count"), String(asks.length));
+    text($("#waiting-count"), String(proposals.length + asks.length));
+    show($("#waiting-proposals"), proposals.length > 0);
+    show($("#waiting-asks"), asks.length > 0);
+    show($("#waiting-empty"), proposals.length === 0 && asks.length === 0);
+    text($("#waiting-empty"), "Nothing is waiting: no proposal wants a vote and no ask wants an answer.");
+  }
+
+  function makeWait(item) {
+    const node = el("div", "wait");
+    const colour = el("span", "kc");
+    const label = el("span", "kl");
+    const kind = el("span", "kind");
+    kind.append(colour, label);
+    const id = el("a", "id");
+    const fromto = el("span", "fromto");
+    const head = el("div", "wait-head");
+    head.append(kind, id, fromto);
+    const body = el("div", "wait-body");
+    const owing = el("div");
+    const holder = el("div");
+    const due = el("div");
+    const hard = el("div");
+    const meta = el("div", "wait-meta");
+    meta.append(owing, holder, due, hard);
+    node.append(head, body, meta);
+    follow(id, item.msg_id);
+    node.addEventListener("click", (event) => {
+      if (event.target.closest("a, button") === null && bus !== null) openMessage(item.msg_id);
+    });
+    node._refs = { kind, label, id, fromto, body, owing, holder, due, hard };
+    return node;
+  }
+
+  function updateWait(node, item, isProposal) {
+    const S = bus;
+    const r = node._refs;
+    const now = Date.now();
+    setKind(r.kind, r.label, item.kind);
+    r.id.href = busHash(S.w, item.msg_id);
+    text(r.id, "#" + item.msg_id);
+    const to = Array.isArray(item.recipients) ? item.recipients.join(", ") : "";
+    text(r.fromto, (item.sender || "") + " \u2192 " + to);
+    // The status names only the start of a body; the log has it whole when the message is loaded.
+    const loaded = S.byId.get(item.msg_id);
+    text(r.body, (isMessage(loaded) && loaded.body) || item.body || "");
+    const owing = Array.isArray(item.awaiting) ? item.awaiting : [];
+    text(r.owing, owing.length === 0
+      ? (isProposal ? "No vote is outstanding." : "No answer is outstanding.")
+      : (isProposal ? "Vote owed by " : "Answer owed by ") + owing.join(", "));
+    const holder = typeof item.holder === "string" ? item.holder : "";
+    show(r.holder, holder !== "");
+    text(r.holder, "held by " + holder + ": only it is given this ask while the hold stands");
+    setWhen(r.due, item.due_at, isProposal ? "vote due at" : "answer due at",
+      isProposal ? "vote overdue since" : "answer overdue since", "late", now, isProposal ? "no vote is overdue" : "no answer is overdue");
+    // "withdrawn at": the moment it will be, not something that has happened.
+    setWhen(r.hard, item.hard_due_at, "withdrawn at", "withdrawal overdue since", "past", now, "never withdrawn");
+  }
+
+  /** `ahead` while the moment lies before us, `behind` once it has passed, coloured by `tone`;
+   * `none` when no such moment is set. */
+  function setWhen(node, iso, ahead, behind, tone, now, none) {
+    const t = moment(iso);
+    flag(node, "late", false);
+    flag(node, "past", false);
+    if (t === null) return text(node, none);
+    const passed = t < now;
+    text(node, (passed ? behind + " " : ahead + " ") + fmtClock(t) + " \u00b7 " + fmtRel(t, now));
+    attr(node, "title", fmtFull(t));
+    flag(node, tone, passed);
+  }
+
+  // ---- warnings and deadlines
+
+  function renderWarnings(count) {
+    const S = bus;
+    // The newest first, as the log is.
+    const listed = S.messages.filter((m) => m.kind === "warning").reverse();
+    sync($("#warnings"), listed, (m) => m.msg_id, makeWarning, updateWarning);
+    text($("#warnings-count"), String(count));
+    // The status counts every warning ever issued; the log holds only the loaded window.
+    const earlier = Math.max(0, count - listed.length);
+    show($("#warnings-more"), earlier > 0);
+    text($("#warnings-more"), earlier === 1
+      ? "One earlier warning is among the messages that are not loaded."
+      : earlier + " earlier warnings are among the messages that are not loaded.");
+    show($("#warnings-empty"), listed.length === 0);
+    text($("#warnings-empty"), count > 0
+      ? "None of the warnings issued is among the loaded messages."
+      : "The System has issued no warning.");
+  }
+
+  function makeWarning(m) {
+    const row = el("div", "rowitem click");
+    const time = el("span", "t");
+    const to = el("span", "to");
+    const textOfBody = el("div", "text");
+    const x = el("span", "x");
+    x.append(to, textOfBody);
+    row.append(time, x);
+    row.addEventListener("click", () => {
+      if (bus !== null) openMessage(m.msg_id);
+    });
+    row._refs = { time, to, body: textOfBody };
+    return row;
+  }
+
+  function updateWarning(row, m) {
+    text(row._refs.time, fmtClock(m.at));
+    attr(row._refs.time, "title", fmtFull(m.at));
+    text(row._refs.to, "to " + m.recipients.join(", ") + ": ");
+    text(row._refs.body, m.body);
+  }
+
+  function renderDeadlines() {
+    const S = bus;
+    // The next one first. The server sends them so; a moment that is not set waits at the end.
+    const list = (Array.isArray(S.status.next_deadlines) ? S.status.next_deadlines : []).slice()
+      .sort((a, b) => (moment(a.due_at) ?? Infinity) - (moment(b.due_at) ?? Infinity));
+    const now = Date.now();
+    sync($("#deadlines"), list,
+      (d) => String(d.rule) + "|" + String(d.about) + "|" + String(d.due_at),
+      makeDeadline, (node, d) => updateDeadline(node, d, now));
+    text($("#deadlines-count"), String(list.length));
+    show($("#deadlines-empty"), list.length === 0);
+    text($("#deadlines-empty"), "No deadline is pending on this bus.");
+  }
+
+  // What the reference of a deadline names, rule by rule (plan section 6.3): a member by the id of
+  // its row, a message, a proposal, a probe or a package by its id, and a round by its number.
+  const REF_KINDS = new Map([
+    ["member.quiet", ["member"]],
+    ["probe.expire", ["message"]],
+    ["vote.due", ["message", "member"]],
+    ["vote.hard_due", ["message"]],
+    ["ask.due", ["message"]],
+    ["ask.hold", ["message"]],
+    ["ask.hard_due", ["message"]],
+    ["offer.due", ["package", "round", "member"]],
+    ["offer.hard_due", ["package", "round"]],
+    ["delivery.due", ["package"]],
+    ["delivery.hard_due", ["package"]],
+  ]);
+
+  function roleOfMember(S, id) {
+    const members = S.status !== null && Array.isArray(S.status.members) ? S.status.members : [];
+    const found = members.find((m) => String(m.id !== undefined ? m.id : m.member_id) === id);
+    return found === undefined ? null : String(found.role);
+  }
+
+  /** The subject of a deadline in words, and the message or the package it can open; null for the
+   * second when it names none, or when the reference is not one the page knows how to read. */
+  function describeRef(S, d) {
+    const ref = d.about === null || d.about === undefined ? "" : String(d.about);
+    const kinds = typeof d.rule === "string" ? REF_KINDS.get(d.rule) : undefined;
+    const parts = ref.split(":");
+    if (kinds === undefined || parts.length !== kinds.length || parts.some((part) => !/^\d+$/.test(part))) {
+      return { said: ref === "" ? "" : "about " + ref, open: null };
+    }
+    const word = (kind, part) => {
+      if (kind === "member") {
+        const role = roleOfMember(S, part);
+        return role === null ? "member " + part : role;
+      }
+      if (kind === "round") return "round " + part;
+      if (kind === "package") {
+        const pkg = S.packages.find((x) => x.wp_id === Number(part));
+        return "package " + part + (pkg === undefined ? "" : ", " + JSON.stringify(pkg.title));
+      }
+      if (kinds[0] === "message" && d.rule.startsWith("vote.")) return "proposal " + part;
+      if (d.rule === "probe.expire") return "probe " + part;
+      return kind === "message" ? "message " + part : part;
+    };
+    const first = kinds[0];
+    const open = first === "package" ? { wp: Number(parts[0]) } : first === "message" ? { id: Number(parts[0]) } : null;
+    const said = kinds[0] === "message" && kinds[1] === "member"
+      ? "the vote of " + word("member", parts[1]) + " on " + word("message", parts[0])
+      : parts.map((part, i) => word(kinds[i], part)).join(", ");
+    return { said, open };
+  }
+
+  function makeDeadline() {
+    const row = el("div", "rowitem deadline");
+    const rule = el("span", "rule");
+    const about = el("a", "about");
+    const what = el("span", "what");
+    const x = el("span", "x");
+    x.append(rule, about, what);
+    const when = el("span", "when");
+    row.append(x, when);
+    // A deadline about a message or a package opens it in the drawer.
+    about.addEventListener("click", (event) => {
+      const open = about._open;
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || open === null || bus === null) return;
+      event.preventDefault();
+      if (open.wp !== undefined) openPackage(open.wp);
+      else openMessage(open.id);
+    });
+    row._refs = { rule, about, what, when };
+    return row;
+  }
+
+  function updateDeadline(row, d, now) {
+    const S = bus;
+    const r = row._refs;
+    text(r.rule, d.rule);
+    // `about` is AgentHex's own reference to what the deadline concerns, shown as it stands.
+    const about = d.about === null || d.about === undefined ? "" : String(d.about);
+    show(r.about, about !== "");
+    // What the reference names, in words; the reference itself is kept at hand.
+    const subject = describeRef(S, d);
+    text(r.about, subject.said);
+    attr(r.about, "title", (about === "" ? "" : "reference " + about + "\n") + "The rule names its subject as " + (subject.open === null ? "a member or a round, which has nothing to open here." : "something that can be opened."));
+    const linkable = subject.open !== null;
+    if (r.about._link !== linkable) {
+      r.about._link = linkable;
+      if (!linkable) r.about.removeAttribute("href");
+      r.about.className = "about" + (linkable ? " opens" : "");
+    }
+    r.about._open = subject.open;
+    if (linkable) attr(r.about, "href", busHash(bus.w, subject.open.id, subject.open.wp));
+    const what = typeof d.rule === "string" && RULES.has(d.rule) ? RULES.get(d.rule) : "";
+    show(r.what, what !== "");
+    text(r.what, what);
+    const t = moment(d.due_at);
+    text(r.when, t === null ? "no time" : fmtClock(t) + " \u00b7 " + fmtRel(t, now));
+    attr(r.when, "title", fmtFull(t));
+    // Due and not settled: the clock of AgentHex has not got to it, or is not running.
+    flag(row, "late", t !== null && t < now);
+  }
+
+  // ---- the owner's commands
+
+  function renderCommands(state) {
+    const S = bus;
+    // Closing is offered for an open bus only: a closing or closed bus is past it (I09).
+    show($("#close-bus"), state === "open");
+    $("#close-bus").disabled = Boolean(S.busy.close);
+    text($("#close-bus"), S.busy.close ? "Closing\u2026" : "Close the bus\u2026");
+    text($("#close-text"), state === "closing"
+      ? "Closing: the bus closes when nobody is left on it. A member that stays can be ejected from the roster."
+      : state === "closed"
+        ? "Closed. The bus stays readable until it is destroyed from the control panel."
+        : "Members are told to finish what is in hand and to leave with a handoff. No join request and no new proposal is accepted after this.");
+    // A closing bus takes no join request and a closed bus has nobody to join: a new key would be for nobody.
+    show($("#rotate-key").parentElement, state === "open");
+    $("#rotate-key").disabled = Boolean(S.busy.rotate);
+    text($("#rotate-key"), S.busy.rotate ? "Rotating\u2026" : "Rotate the key\u2026");
+  }
+
+  async function closeBus() {
+    const S = bus;
+    if (S === null) return;
+    const done = await confirmDialog({
+      title: "Close this bus?",
+      paragraphs: [
+        "Every member is told to finish what is in hand and to leave with a handoff. No join request and no new proposal is accepted after this.",
+        "The bus closes when nobody is left on it, and then stays readable until it is destroyed from the control panel.",
+      ],
+      ok: "Close the bus",
+    }, async () => {
+      S.busy.close = true;
+      try {
+        return await command(S.w, ["close"]);
+      } finally {
+        delete S.busy.close;
+      }
+    });
+    if (done) {
+      notice("The bus is closing. It closes when nobody is left on it.");
+      if (bus === S && poller !== null) poller.kick();
+    } else if (bus === S) {
+      renderCommands(S.status.bus.state);
+    }
+  }
+
+  async function rotateKey() {
+    const S = bus;
+    if (S === null) return;
+    const done = await confirmDialog({
+      title: "Rotate the key?",
+      paragraphs: [
+        "The key is what lets an agent ask to join. The old key stops working at once, so an agent that has not joined yet needs the new one.",
+        "Members already on the bus keep working: each has a credential of its own.",
+      ],
+      ok: "Rotate the key",
+    }, async () => {
+      S.busy.rotate = true;
+      try {
+        const data = await command(S.w, ["key", "rotate"]);
+        showKey(data.key, "The new key of this bus");
+        return data;
+      } finally {
+        delete S.busy.rotate;
+      }
+    });
+    if (done && bus === S && poller !== null) poller.kick();
+  }
+
+  async function ejectMember(role) {
+    const S = bus;
+    if (S === null) return;
+    const done = await confirmDialog({
+      title: "Remove " + role + " from the bus?",
+      paragraphs: [
+        "Its credential is revoked, so it can send and read nothing more on this bus. The others are told, with the reason.",
+        "To take its place, a new session joins under the same role name.",
+      ],
+      ok: "Remove " + role,
+      reason: { placeholder: "Why it is being removed" },
+      // The confirmation is the name of the member, given again (I26).
+      type: role,
+    }, async ({ reason }) => {
+      S.busy["eject:" + role] = true;
+      try {
+        return await command(S.w, ["admin", "eject", role, "--reason", reason, "--confirm", role]);
+      } finally {
+        delete S.busy["eject:" + role];
+      }
+    });
+    if (done) {
+      notice(role + " is removed from the bus. The others are told.");
+      if (bus === S && poller !== null) poller.kick();
+    }
+  }
+
+  async function releaseOwnerLock(path) {
+    const S = bus;
+    if (S === null) return;
+    let result;
+    const done = await confirmDialog({
+      title: "Release this lock?",
+      paragraphs: [{ path }, "The package keeps the path. The reason for releasing the lock is recorded."],
+      ok: "Release lock",
+      reason: { placeholder: "Why this lock is being released" },
+      type: path,
+    }, async ({ reason }) => {
+      result = await command(S.w, ["admin", "release", "--reason", reason, "--confirm=" + path, "--", path]);
+    });
+    if (done && bus === S) {
+      notice(result.released.length > 0 ? "Released the lock on " + path + "." : "The path is already unlocked.");
+      if (poller !== null) poller.kick();
+    }
+  }
+
+  // ---- the settings
+
+  function isDurationKey(key) {
+    return key.startsWith("due.") || key.startsWith("hard_due.") || DURATION_KEYS.includes(key);
+  }
+
+  /** A setting as the owner reads it. */
+  function describeSetting(key, value) {
+    if (value === undefined || value === null) return "none";
+    if (typeof value === "boolean") return value ? "on" : "off";
+    if (typeof value === "object") {
+      if (typeof value.ms === "number") return typeof value.for === "string" ? value.for : fmtDur(value.ms);
+      return JSON.stringify(value);
+    }
+    if (typeof value === "number") return isDurationKey(key) ? fmtDur(value) : String(value);
+    return String(value);
+  }
+
+  /** What the text field starts from: the value as the command line takes it. */
+  function settingInput(key, value) {
+    if (value === undefined || value === null) return "";
+    if (typeof value === "boolean") return value ? "on" : "off";
+    if (typeof value === "object") {
+      if (typeof value.ms === "number") return typeof value.for === "string" ? value.for : fmtDur(value.ms);
+      return JSON.stringify(value);
+    }
+    return String(value);
+  }
+
+  function settingHint(key, value) {
+    if (key === "kinds" || (typeof value === "object" && value !== null && typeof value.ms !== "number")) {
+      return 'JSON: each kind with whether a reply is owed, like {"question":{"reply":true}}.';
+    }
+    if (isDurationKey(key) || (typeof value === "object" && value !== null)) return "A duration, such as 12m, 1h30m or 90s.";
+    if (typeof value === "boolean") return "on or off";
+    if (typeof value === "number") return "A number.";
+    return "";
+  }
+
+  function settingList(settings) {
+    const lines = Object.keys(settings).map((key) => ({ key, value: settings[key] }));
+    const kinds = settings.kinds !== null && typeof settings.kinds === "object" ? settings.kinds : {};
+    for (const kind of Object.keys(kinds)) {
+      const entry = kinds[kind];
+      if (entry === null || typeof entry !== "object" || entry.reply !== true) continue;
+      // The deadline of a kind is a setting of its own (D51) and has no initial value. A kind
+      // that owes a reply gets its two lines when they are not listed, so that they can be given here.
+      for (const head of ["due.", "hard_due."]) {
+        if (!(head + kind in settings)) lines.push({ key: head + kind, value: undefined });
+      }
+    }
+    return lines;
+  }
+
+  function renderSettings() {
+    const S = bus;
+    const settings = S.status.settings;
+    sync($("#settings"), settings !== null && typeof settings === "object" ? settingList(settings) : [],
+      (line) => line.key, makeSetting, updateSetting);
+  }
+
+  function makeSetting(line) {
+    const node = el("div", "setting");
+    const key = el("span", "key", line.key);
+    const value = el("span", "val");
+    const change = el("button", "change btn small quiet", "Change");
+    change.type = "button";
+    const view = el("div", "line");
+    view.append(key, value, change);
+    const input = el("input", "mono");
+    input.type = "text";
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    const save = el("button", "save btn small primary", "Save");
+    save.type = "button";
+    const cancel = el("button", "cancel btn small", "Cancel");
+    cancel.type = "button";
+    const row = el("div", "row");
+    row.append(input, save, cancel);
+    const hint = el("div", "hint");
+    const error = el("div", "form-error");
+    const editor = el("div", "editor");
+    editor.append(row, hint, error);
+    node.append(view, editor);
+    change.addEventListener("click", () => editSetting(line.key));
+    cancel.addEventListener("click", cancelSetting);
+    save.addEventListener("click", () => saveSetting(line.key));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") saveSetting(line.key);
+    });
+    node._refs = { value, change, editor, input, save, hint, error };
+    return node;
+  }
+
+  function updateSetting(node, line) {
+    const S = bus;
+    const r = node._refs;
+    const value = Object.hasOwn(S.overrides, line.key) ? S.overrides[line.key].value : line.value;
+    const shown = describeSetting(line.key, value);
+    text(r.value, shown);
+    flag(r.value, "unset", line.value === undefined || line.value === null);
+    attr(r.value, "title", typeof value === "object" && value !== null ? JSON.stringify(value, null, 2) : shown);
+    const editing = S.edit !== null && S.edit.key === line.key;
+    show(r.editor, editing);
+    show(r.change, !editing);
+    if (editing) {
+      const busy = Boolean(S.busy["set:" + line.key]);
+      r.save.disabled = busy;
+      text(r.save, busy ? "Saving\u2026" : "Save");
+    }
+  }
+
+  function settingLine(key) {
+    const settings = bus.status.settings;
+    return settingList(settings !== null && typeof settings === "object" ? settings : {}).find((x) => x.key === key);
+  }
+
+  function editSetting(key) {
+    const S = bus;
+    if (S === null || S.busy["set:" + key]) return;
+    cancelSetting();
+    const node = $("#settings")._keyed.get(key);
+    if (node === undefined) return;
+    const line = settingLine(key);
+    const r = node._refs;
+    S.edit = { key, input: r.input };
+    r.input.value = settingInput(key, line === undefined ? undefined : line.value);
+    text(r.hint, settingHint(key, line === undefined ? undefined : line.value));
+    text(r.error, "");
+    renderSettings();
+    r.input.focus();
+    r.input.select();
+  }
+
+  function cancelSetting() {
+    const S = bus;
+    if (S === null || S.edit === null) return;
+    S.edit = null;
+    renderSettings();
+  }
+
+  async function saveSetting(key) {
+    const S = bus;
+    if (S === null || S.edit === null || S.edit.key !== key || S.busy["set:" + key]) return;
+    const value = S.edit.input.value.trim();
+    const node = $("#settings")._keyed.get(key);
+    if (value === "") {
+      text(node._refs.error, "Give a value.");
+      S.edit.input.focus();
+      return;
+    }
+    S.busy["set:" + key] = true;
+    renderSettings();
+    try {
+      const data = await command(S.w, ["config", "set", key, value]);
+      if (bus !== S) return;
+      // Shown at once, until an answer really has it: one that left AgentHex before the change
+      // must not put the old value back for a moment.
+      S.overrides[key] = { value: data.value, at: Date.now() };
+      S.edit = null;
+      notice(key + " is now " + describeSetting(key, data.value) + ". Every member is told.");
+      if (poller !== null) poller.kick();
+    } catch (err) {
+      if (bus !== S) return;
+      // Said in words, and the field goes back to what the setting is.
+      const fresh = $("#settings")._keyed.get(key);
+      if (fresh !== undefined) {
+        const line = settingLine(key);
+        text(fresh._refs.error, describeError(err));
+        fresh._refs.input.value = settingInput(key, line === undefined ? undefined : line.value);
+        fresh._refs.input.focus();
+      }
+    } finally {
+      delete S.busy["set:" + key];
+      if (bus === S) renderSettings();
+    }
+  }
+
+  // ---- packages and locks
+
+  /** What a state of a package reads as. Three of them are a wait, and the pill says for what. */
+  const PACKAGE_WAITS = new Map([
+    ["offered", "waiting for a take"],
+    ["open", "waiting for a taker"],
+    ["delivered", "waiting for the requester"],
+  ]);
+
+  // The events of a package, by their kind, as the owner reads them.
+  const PACKAGE_EVENTS = new Map(Object.entries({
+    "package.made": "made",
+    "package.opened": "opened to every member",
+    "package.taken": "taken",
+    "package.delivered": "delivered",
+    "package.accepted": "accepted",
+    "package.rework": "sent back for rework",
+    "package.dropped": "dropped",
+    "package.failed": "failed: nobody took it",
+    "package.returned": "returned to open",
+    "package.delivery_changed": "delivery time changed",
+    "lock.claimed": "paths locked",
+    "lock.released": "paths unlocked",
+  }));
+
+  const textOf = (value) => (value === undefined || value === null ? "" : String(value));
+
+  function memberState(role) {
+    const members = bus !== null && bus.status !== null && Array.isArray(bus.status.members) ? bus.status.members : [];
+    const found = members.find((m) => m.role === role);
+    return found === undefined ? "" : String(found.state);
+  }
+
+  // A member that is unreachable keeps what it holds, locks and all, until it returns or a
+  // successor takes its place: that is what the owner will want to see first.
+  const isLost = (role) => role !== null && memberState(role) === "unreachable";
+
+  function takePackages(status) {
+    const S = bus;
+    S.packages = (Array.isArray(status.packages) ? status.packages : []).map((p) => ({
+      wp_id: Number(p.wp_id),
+      title: textOf(p.title),
+      spec: textOf(p.spec),
+      state: textOf(p.state),
+      requester: textOf(p.requester),
+      named: Array.isArray(p.named) ? p.named.map(String) : [],
+      assignee: textOf(p.assignee) === "" ? null : textOf(p.assignee),
+      round: Number(p.round) || 0,
+      note: p.note !== null && typeof p.note === "object"
+        ? { text: textOf(p.note.text), by: textOf(p.note.by) === "" ? null : textOf(p.note.by), at: moment(p.note.at) }
+        : null,
+      delivery: moment(p.delivery_time),
+      paths: (Array.isArray(p.paths) ? p.paths : []).map((x) => ({ path: textOf(x.path), locked: x.locked === true })),
+      history: (Array.isArray(p.history) ? p.history : []).map((h) => ({ at: moment(h.at), event: textOf(h.event), who: textOf(h.who) === "" ? null : textOf(h.who) })),
+    }));
+    S.locks = (Array.isArray(status.locks) ? status.locks : []).map((l) => ({
+      path: textOf(l.path),
+      wp_id: Number(l.wp_id),
+      title: textOf(l.title),
+      assignee: textOf(l.assignee) === "" ? null : textOf(l.assignee),
+      claimed: moment(l.claimed_at),
+    }));
+    renderPackages();
+  }
+
+  function renderPackages() {
+    const S = bus;
+    const packages = S.packages;
+    sync($("#packages-body"), packages, (p) => p.wp_id, makePackageRow, updatePackageRow);
+    sync($("#locks"), S.locks, (l) => l.path, makeLock, updateLock);
+    text($("#packages-count"), String(packages.length));
+    text($("#locks-count"), String(S.locks.length));
+    show($("#packages-table"), packages.length > 0);
+    show($("#packages-empty"), packages.length === 0);
+    text($("#packages-empty"), "No package is in hand: none is offered, open, taken or waiting to be accepted.");
+    show($("#locks-empty"), S.locks.length === 0);
+    text($("#locks-empty"), "No path is locked.");
+  }
+
+  function makePackageRow(p) {
+    const tr = el("tr");
+    const number = el("span", "id");
+    const cellNumber = el("td", "t");
+    cellNumber.append(number);
+    const title = el("div", "title");
+    const note = el("div", "note");
+    const cellTitle = el("td", "pkg-title");
+    cellTitle.append(title, note);
+    const pillLabel = el("span");
+    const pill = el("span", "pill");
+    pill.append(el("span", "dot"), pillLabel);
+    const waits = el("span", "waits");
+    const cellState = el("td", "pkg-state");
+    cellState.append(pill, waits);
+    const requester = el("td", "mono who");
+    const holder = el("td", "who");
+    const delivery = el("td", "t delivery");
+    tr.append(cellNumber, cellTitle, cellState, requester, holder, delivery);
+    tr.addEventListener("click", (event) => {
+      if (event.target.closest("a, button") === null && bus !== null) openPackage(p.wp_id);
+    });
+    tr._refs = { number, title, note, pill, pillLabel, waits, requester, holder, delivery };
+    return tr;
+  }
+
+  function updatePackageRow(tr, p) {
+    const S = bus;
+    const r = tr._refs;
+    const now = Date.now();
+    const lost = isLost(p.assignee);
+    // The delivery time is the assignee's own estimate. Once it has passed the assignee has been
+    // warned once; at the hard deadline the package returns to open.
+    const late = p.delivery !== null && p.delivery < now;
+    text(r.number, "#" + p.wp_id);
+    text(r.title, p.title);
+    show(r.note, p.note !== null);
+    text(r.note, p.note === null ? "" : (p.note.text === "" ? "" : flatten(p.note.text) + " \u2014 ")
+      + (p.note.by === null ? "noted" : "noted by " + p.note.by));
+    setPill(r.pill, r.pillLabel, p.state, "pkg-");
+    flag(r.pill, "lost", lost);
+    text(r.waits, PACKAGE_WAITS.has(p.state) ? PACKAGE_WAITS.get(p.state) : "");
+    text(r.requester, p.requester);
+    text(r.holder, p.assignee !== null
+      ? "held by " + p.assignee + (lost ? " (unreachable)" : "")
+      : p.state === "open"
+        ? "any member may take it" + (p.named.length > 0 ? "; named to " + p.named.join(", ") : "")
+        : (p.named.length > 0 ? "named to " + p.named.join(", ") : "nobody named"));
+    flag(r.holder, "held", p.assignee !== null);
+    const tone = p.delivery === null ? "none" : late ? "late" : "";
+    if (r.delivery._tone !== tone) {
+      r.delivery._tone = tone;
+      r.delivery.className = "t delivery" + (tone === "" ? "" : " " + tone);
+    }
+    text(r.delivery, p.delivery === null ? "none set" : (late ? "was due " : "by ") + fmtClock(p.delivery) + " \u00b7 " + fmtRel(p.delivery, now));
+    attr(r.delivery, "title", p.delivery === null ? "The assignee set no delivery time, so the package has none."
+      : late ? "The delivery time has passed. The assignee was warned once; at the hard deadline the package returns to open."
+      : "Set by the assignee: " + fmtFull(p.delivery));
+    // Easy to spot: a package whose delivery time has passed, and one held by a member that is
+    // unreachable.
+    flag(tr, "late", late);
+    flag(tr, "lost", lost);
+    flag(tr, "sel", S.drawer.wp === p.wp_id);
+  }
+
+  function makeLock(l) {
+    const row = el("div", "lock");
+    const path = el("div", "p mono");
+    const meta = el("div", "m");
+    const details = el("div", "lock-details");
+    details.append(path, meta);
+    const release = el("button", "btn small quiet lock-release", "Release…");
+    release.type = "button";
+    attr(release, "aria-label", "Release lock on " + l.path);
+    release.addEventListener("click", (event) => {
+      event.stopPropagation();
+      releaseOwnerLock(l.path);
+    });
+    row.append(details, release);
+    row.addEventListener("click", () => {
+      if (bus !== null) openPackage(row._refs.wpId);
+    });
+    row._refs = { path, meta, wpId: l.wp_id };
+    return row;
+  }
+
+  function updateLock(row, l) {
+    const lost = isLost(l.assignee);
+    row._refs.wpId = l.wp_id;
+    text(row._refs.path, l.path);
+    text(row._refs.meta, "#" + l.wp_id + " " + l.title + " \u00b7 "
+      + (l.assignee === null ? "held by nobody" : "held by " + l.assignee + (lost ? " (unreachable)" : "")));
+    attr(row._refs.path, "title", l.path);
+    attr(row, "title", (l.claimed === null ? "" : "claimed at " + fmtFull(l.claimed) + "\n") + "Click to open the package");
+    flag(row, "lost", lost);
+  }
+
+  function visibleMessages(S) {
+    const f = S.filters;
+    const wanted = f.q.trim().toLowerCase();
+    const out = [];
+    for (let i = S.messages.length - 1; i >= 0; i--) {      // the newest first
+      const m = S.messages[i];
+      if (f.role !== "" && m.sender !== f.role && !m.recipients.includes(f.role)) continue;
+      if (f.kind !== "" && m.kind !== f.kind) continue;
+      if (f.tag !== "" && m.tag !== f.tag) continue;
+      if (wanted !== "" && !m.body.toLowerCase().includes(wanted)) continue;
+      out.push(m);
+    }
+    return out;
+  }
+
+  function renderLog() {
+    const S = bus;
+    if (S === null) return;
+    const all = S.messages;
+    for (const m of all) {
+      S.seen.kinds.add(m.kind);
+      if (m.tag !== null) S.seen.tags.add(m.tag);
+      S.seen.roles.add(m.sender);
+      for (const who of m.recipients) S.seen.roles.add(who);
+    }
+    const list = visibleMessages(S);
+    sync($("#log-body"), list, (m) => m.msg_id, makeRow, updateRow);
+    text($("#log-count"), list.length === all.length ? String(all.length) : list.length + " / " + all.length);
+    show($("#log-empty"), list.length === 0);
+    text($("#log-empty"), all.length === 0
+      ? (S.loaded ? "No message has been sent on this bus yet." : "Loading\u2026")
+      : "No message matches the filters.");
+    renderLogFoot(S, all.length);
+    fillSelect($("#f-role"), "Every role", S.seen.roles, rosterRoles());
+    fillSelect($("#f-kind"), "Every kind", S.seen.kinds, kindsInUse());
+    fillSelect($("#f-tag"), "Every tag", S.seen.tags, new Set());
+    renderTimeline();
+  }
+
+  function renderLogFoot(S, total) {
+    show($("#log-foot"), total > 0);
+    const button = $("#log-more");
+    show(button, !S.complete);
+    button.disabled = S.loading;
+    text(button, S.loading ? "Loading\u2026" : "Load more");
+    const plural = total === 1 ? " message " : " messages ";
+    let said = S.complete
+      ? "All " + total + plural + "are loaded."
+      : "The newest " + total + plural + "are loaded.";
+    said += " The newest are at the top.";
+    text($("#log-foot-text"), said);
+  }
+
+  function rosterRoles() {
+    const members = bus !== null && bus.status !== null && Array.isArray(bus.status.members) ? bus.status.members : [];
+    return new Set(members.map((m) => String(m.role)));
+  }
+
+  /** The kinds the members may use, from the settings: the filter offers them before a message of
+   * such a kind has been sent. */
+  function kindsInUse() {
+    const settings = bus !== null && bus.status !== null ? bus.status.settings : null;
+    const kinds = settings !== null && settings.kinds !== null && typeof settings.kinds === "object" ? settings.kinds : {};
+    return new Set(Object.keys(kinds));
+  }
+
+  /** Refill a filter's choices, and only when they changed: an open dropdown stays open. A choice
+   * that was met once stays listed, so that a filter keeps meaning the same thing. */
+  function fillSelect(select, label, seen, extra) {
+    const values = Array.from(new Set(Array.from(seen).concat(Array.from(extra)))).sort();
+    const before = select._values;
+    if (before !== undefined && before.length === values.length && before.every((v, i) => v === values[i])) return;
+    select._values = values;
+    sync(select, [""].concat(values), (v) => v, (v) => new Option(v === "" ? label : v, v), () => {});
+  }
+
+  function makeRow(m) {
+    const tr = el("tr");
+    const clock = el("div", "clock");
+    const number = el("div", "id");
+    const time = el("td", "t");
+    time.append(clock, number);
+    const colour = el("span", "kc");
+    const label = el("span", "kl");
+    const kind = el("span", "kind");
+    kind.append(colour, label);
+    const cellKind = el("td");
+    cellKind.append(kind);
+    const from = el("span", "from");
+    const to = el("span", "to");
+    const cellFromTo = el("td", "fromto");
+    cellFromTo.append(from, el("span", "arrow", "\u2192"), to);
+    const reply = el("a", "reply");
+    const tag = el("span", "badge");
+    const outcome = el("span", "badge outcome");
+    const words = el("span", "s");
+    const cellBody = el("td", "subj");
+    cellBody.append(reply, tag, outcome, words);
+    const rc = el("span", "rc");
+    const cellMarks = el("td");
+    cellMarks.append(rc);
+    tr.append(time, cellKind, cellFromTo, cellBody, cellMarks);
+    follow(reply, () => reply._to);
+    tr.addEventListener("click", (event) => {
+      if (event.target.closest("a, button") === null && bus !== null) openMessage(m.msg_id);
+    });
+    tr._refs = { time, clock, number, kind, label, from, to, reply, tag, outcome, words, rc };
+    return tr;
+  }
+
+  function updateRow(tr, m) {
+    const S = bus;
+    const r = tr._refs;
+    flag(tr, "sys", m.sender === SYSTEM);
+    flag(tr, "sel", S.drawer.id === m.msg_id);
+    text(r.clock, fmtClock(m.at));
+    text(r.number, "#" + m.msg_id);
+    attr(r.time, "title", fmtFull(m.at));
+    setKind(r.kind, r.label, m.kind);
+    text(r.from, m.sender);
+    text(r.to, m.recipients.join(", "));
+    show(r.reply, m.reply_to !== null);
+    r.reply._to = m.reply_to;
+    if (m.reply_to !== null) {
+      r.reply.href = busHash(S.w, m.reply_to);
+      text(r.reply, "\u21b3 " + m.reply_to);
+      attr(r.reply, "title", "Open message " + m.reply_to + ", which this one answers");
+    }
+    show(r.tag, m.tag !== null);
+    text(r.tag, m.tag === null ? "" : m.tag);
+    show(r.outcome, m.outcome !== null);
+    text(r.outcome, m.outcome === null ? "" : m.outcome);
+    if (r.outcome._name !== m.outcome) {
+      r.outcome._name = m.outcome;
+      r.outcome.className = "badge outcome" + (m.outcome === null ? "" : " o-" + m.outcome);
+    }
+    text(r.words, flatten(m.body));
+    // One mark per recipient, in the order of the recipients: filled once acknowledged, hollow
+    // while it is not, with the verdict where the receipt is a vote, and under the first letters
+    // of the recipient's role, so that a message to several is read mark by mark.
+    const short = shortNames(m.recipients);
+    sync(r.rc, m.recipients.map((who, i) => ({ who, short: short[i], ack: m.acks[who] })),
+      (x) => x.who, () => makeMark(false, true), updateMark);
+  }
+
+  /** For each role the shortest start that tells it from the others in the same list. */
+  function shortNames(roles) {
+    return roles.map((role, i) => {
+      let n = 1;
+      const clashing = (j) => j !== i && roles[j].length >= n && roles[j].slice(0, n) === role.slice(0, n);
+      while (n < role.length && roles.some((unused, j) => clashing(j))) n += 1;
+      return role.slice(0, n);
+    });
+  }
+
+  /** A receipt. In the table the mark stands alone, with the first letters of the recipient's
+   * role: the recipients are named, in the same order, in the column beside it. In the drawer the
+   * mark carries the role itself. `word` says whether the verdict is spelled out beside the mark;
+   * where it is not, the line under it says it. */
+  function makeMark(named, word) {
+    const mark = el("span", "mark" + (named ? " chip" : ""));
+    mark.append(el("i"));
+    if (named) mark.append(el("span", "who"));
+    else mark.append(el("span", "short"));
+    mark.append(el("b"));
+    mark._named = named;
+    mark._word = word;
+    return mark;
+  }
+
+  function updateMark(mark, { who, ack, short }) {
+    const has = ack !== null && typeof ack === "object";
+    const verdict = has && (ack.verdict === "accept" || ack.verdict === "reject") ? ack.verdict : "";
+    const state = verdict === "" ? (has ? "ok" : "wait") : verdict;
+    if (mark._state !== state) {
+      mark._state = state;
+      mark.className = "mark " + state + (mark._named ? " chip" : "");
+    }
+    text(mark.childNodes[1], mark._named ? who : (short === undefined ? "" : short));
+    text(mark.lastChild, mark._word ? verdict : "");
+    const when = has && typeof ack.acked_at === "string" ? moment(ack.acked_at) : null;
+    const note = has && typeof ack.note === "string" && ack.note !== "" ? ack.note : "";
+    let said = who + " \u2014 ";
+    if (verdict === "accept") said += "accepted";
+    else if (verdict === "reject") said += "rejected";
+    else if (has) said += "acknowledged";
+    else said += "not acknowledged yet";
+    if (when !== null) said += " at " + fmtFull(when);
+    if (note !== "") said += " \u00b7 " + note;
+    attr(mark, "title", said);
+  }
+
+  // ---- the timeline
+
+  /** One lane for each member on the bus, then one for each sender that is no longer on it, and
+   * one for the System at the end. */
+  function timelineLanes(S) {
+    const lanes = [];
+    const index = new Map();
+    const add = (key, cls) => {
+      if (index.has(key)) return;
+      index.set(key, lanes.length);
+      lanes.push({ key, cls });
+    };
+    const members = S.status !== null && Array.isArray(S.status.members) ? S.status.members : [];
+    for (const m of members) add(String(m.role), m.state === "unreachable" ? "unreachable" : "");
+    let system = false;
+    for (const m of S.messages) {
+      if (m.sender === SYSTEM) system = true;
+      else add(m.sender, index.has(m.sender) ? lanes[index.get(m.sender)].cls : "left");
+    }
+    if (system) add(SYSTEM, "system");
+    return lanes;
+  }
+
+  function renderTimeline() {
+    const S = bus;
+    if (S === null) return;
+    const wrap = $("#timeline");
+    const messages = S.messages;
+    show(wrap, messages.length > 0);
+    show($("#timeline-empty"), messages.length === 0);
+    text($("#timeline-empty"), S.loaded
+      ? "No message has been sent on this bus yet. Each sender will have a lane here, with one dot per message."
+      : "Loading\u2026");
+    if (messages.length === 0) return;
+
+    let svg = wrap._svg;
+    if (svg === undefined) {
+      svg = wrap._svg = svgEl("svg", "tl");
+      svg._ticks = svgEl("g");
+      svg._lanes = svgEl("g");
+      svg._links = svgEl("g");
+      svg._dots = svgEl("g");
+      svg.append(svg._ticks, svg._lanes, svg._links, svg._dots);
+      wrap.append(svg);
+    }
+    const lanes = timelineLanes(S);
+    const laneOf = new Map(lanes.map((lane, i) => [lane.key, i]));
+    const W = 880;
+    const RIGHT = 18;
+    const LANE = 40;
+    const TOP = 26;
+    const longest = lanes.reduce((n, lane) => Math.max(n, lane.key.length), 0);
+    const LEFT = Math.max(96, Math.min(230, longest * 6.9 + 14));
+    const now = Date.now();
+    const times = messages.map((m) => m.at);
+    const first = times.reduce((a, t) => (t !== null && (a === null || t < a)) ? t : a, null);
+    const last = times.reduce((a, t) => (t !== null && (a === null || t > a)) ? t : a, null);
+    const t0 = first === null ? now - MINUTE : first;
+    const t1 = Math.max(now, t0 + MINUTE, (last === null ? t0 : last) + 5000);
+    const x = (t) => LEFT + ((t - t0) / (t1 - t0)) * (W - LEFT - RIGHT);
+    const y = (lane) => TOP + lane * LANE + LANE / 2;
+    const H = TOP + lanes.length * LANE + 10;
+    attr(svg, "viewBox", "0 0 " + W + " " + H);
+
+    const span = t1 - t0;
+    const step = TICK_STEPS.find((s) => span / s <= 6) || TICK_STEPS[TICK_STEPS.length - 1];
+    const ticks = [];
+    for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) ticks.push(t);
+    const otherDay = ticks.some((t) => new Date(t).toDateString() !== new Date(now).toDateString());
+    sync(svg._ticks, ticks, (t) => t, makeTick, (g, t) => updateTick(g, t, x(t), TOP, H, step, otherDay));
+
+    sync(svg._lanes, lanes, (lane) => lane.key, makeLane,
+      (g, lane) => updateLane(g, lane, LEFT, W - RIGHT, y(laneOf.get(lane.key))));
+
+    // Where each dot goes. Messages sent in the same instant would fall on one spot: they are
+    // stacked three high and then spread a little to the right.
+    const spot = new Map();
+    const cluster = new Map();
+    for (const m of messages) {
+      const lane = laneOf.get(m.sender);
+      if (lane === undefined) continue;
+      let px = x(m.at === null ? t0 : m.at);
+      let py = y(lane);
+      const c = cluster.get(m.sender);
+      if (c !== undefined && px - c.x < 7) {
+        c.n += 1;
+        px = c.x + Math.floor((c.n - 1) / 3) * 7;
+        py += [0, -7, 7][(c.n - 1) % 3];
+      } else {
+        cluster.set(m.sender, { x: px, n: 1 });
+      }
+      spot.set(m.msg_id, { x: px, y: py });
+    }
+
+    // A curved link from a message to each reply to it that is loaded.
+    const links = [];
+    for (const m of messages) {
+      if (m.reply_to === null) continue;
+      const from = spot.get(m.reply_to);
+      const to = spot.get(m.msg_id);
+      if (from !== undefined && to !== undefined) links.push({ id: m.msg_id, from, to });
+    }
+    sync(svg._links, links, (link) => link.id, () => svgEl("path", "link"), (path, link) => {
+      const mid = (link.from.x + link.to.x) / 2;
+      attr(path, "d", "M" + link.from.x.toFixed(1) + "," + link.from.y.toFixed(1)
+        + " C" + mid.toFixed(1) + "," + link.from.y.toFixed(1)
+        + " " + mid.toFixed(1) + "," + link.to.y.toFixed(1)
+        + " " + link.to.x.toFixed(1) + "," + link.to.y.toFixed(1));
+    });
+
+    sync(svg._dots, messages.filter((m) => spot.has(m.msg_id)), (m) => m.msg_id, makeDot,
+      (g, m) => updateDot(g, m, spot.get(m.msg_id)));
+  }
+
+  function makeTick() {
+    const g = svgEl("g");
+    const label = svgEl("text");
+    label.setAttribute("text-anchor", "middle");
+    g.append(svgEl("line", "tick"), label);
+    return g;
+  }
+
+  function updateTick(g, t, px, TOP, H, step, otherDay) {
+    const [line, label] = g.children;
+    attr(line, "x1", px.toFixed(1));
+    attr(line, "x2", px.toFixed(1));
+    attr(line, "y1", TOP - 8);
+    attr(line, "y2", H - 10);
+    attr(label, "x", px.toFixed(1));
+    attr(label, "y", 14);
+    const d = new Date(t);
+    const clock = pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (step < MINUTE ? ":" + pad2(d.getSeconds()) : "");
+    text(label, step >= MINUTE && otherDay ? pad2(d.getDate()) + " " + MONTHS[d.getMonth()] + " " + clock : clock);
+    attr(label, "title", fmtFull(t));
+  }
+
+  function makeLane() {
+    const g = svgEl("g");
+    const label = svgEl("text", "lane-label");
+    label.setAttribute("text-anchor", "end");
+    g.append(svgEl("line", "lane"), label);
+    return g;
+  }
+
+  function updateLane(g, lane, left, right, py) {
+    const [line, label] = g.children;
+    attr(line, "x1", left);
+    attr(line, "x2", right);
+    attr(line, "y1", py);
+    attr(line, "y2", py);
+    const name = ("lane-label " + lane.cls).trim();
+    if (label._name !== name) {
+      label._name = name;
+      label.setAttribute("class", name);
+    }
+    attr(label, "x", left - 8);
+    attr(label, "y", py + 4);
+    text(label, lane.key.length > 22 ? lane.key.slice(0, 21) + "\u2026" : lane.key);
+    attr(label, "title", lane.key + (lane.cls === "left" ? " (no longer on the bus)" : ""));
+  }
+
+  function makeDot(m) {
+    const g = svgEl("g");
+    const title = svgEl("title");
+    const dot = svgEl("circle", "dot");
+    dot.setAttribute("r", "4.2");
+    const hit = svgEl("circle", "hit");
+    hit.setAttribute("r", "9");
+    g.append(title, dot, hit);
+    g.addEventListener("click", () => {
+      if (bus !== null) openMessage(m.msg_id);
+    });
+    return g;
+  }
+
+  function updateDot(g, m, p) {
+    const S = bus;
+    const [title, dot, hit] = g.children;
+    const waiting = m.recipients.filter((who) => !(m.acks[who] !== null && typeof m.acks[who] === "object"));
+    // Filled once every recipient has acknowledged; hollow while one has not.
+    const name = "dot " + kindClass(m.kind) + (waiting.length === 0 ? " full" : "")
+      + (S.drawer.id === m.msg_id ? " sel" : "");
+    if (dot._name !== name) {
+      dot._name = name;
+      dot.setAttribute("class", name);
+    }
+    for (const circle of [dot, hit]) {
+      attr(circle, "cx", p.x.toFixed(1));
+      attr(circle, "cy", p.y.toFixed(1));
+    }
+    text(title, "#" + m.msg_id + " \u00b7 " + fmtClock(m.at) + " \u00b7 " + m.kind + " \u00b7 "
+      + m.sender + " \u2192 " + m.recipients.join(", ")
+      + (waiting.length === 0 ? "" : " \u00b7 not acknowledged by " + waiting.join(", ")));
+  }
+
+  // ---- the drawer: one message, or one package
+
+  /** A link that opens a message in the drawer. With a modifier key it is left alone, so that the
+   * message opens in a new tab as the address names it. */
+  function follow(link, what) {
+    link.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Read at the click: a node is kept from one answer to the next, and what it points at may have changed.
+      const id = typeof what === "function" ? what() : what;
+      if (bus !== null && id !== null && id !== undefined) openMessage(id);
+    });
+  }
+
+  function showDrawer() {
+    flag($("#drawer"), "on", true);
+    flag($("#backdrop"), "on", true);
+    $("#drawer").setAttribute("aria-hidden", "false");
+  }
+
+  /** The address names what the drawer shows, without adding an entry to the history for each
+   * one of them. */
+  function syncAddress() {
+    if (route === null || route.view !== "bus" || bus === null) return;
+    const m = bus.drawer.id;
+    const p = bus.drawer.wp;
+    if (route.m === m && route.p === p) return;
+    route.m = m;
+    route.p = p;
+    history.replaceState(null, "", busHash(bus.w, m, p));
+  }
+
+  function openMessage(id) {
+    const S = bus;
+    if (S === null) return;
+    showDrawer();
+    S.drawer.id = id;
+    S.drawer.wp = null;
+    S.drawn = "";
+    syncAddress();
+    // A message before the loaded window is looked for by its id.
+    ensureExtra(S, id);
+    renderDrawer();
+    renderLog();
+  }
+
+  function openPackage(id) {
+    const S = bus;
+    if (S === null) return;
+    showDrawer();
+    const same = S.drawer.wp === id && S.drawer.pkg !== null;
+    S.drawer.id = null;
+    S.drawer.wp = id;
+    // What is open stays readable when the package ends and leaves the list; another id starts clean.
+    const current = S.packages.find((p) => p.wp_id === id);
+    if (current !== undefined) S.drawer.pkg = current;
+    else if (!same) S.drawer.pkg = null;
+    S.drawn = "";
+    syncAddress();
+    renderDrawer();
+    renderPackages();
+  }
+
+  function closeDrawer() {
+    flag($("#drawer"), "on", false);
+    flag($("#backdrop"), "on", false);
+    $("#drawer").setAttribute("aria-hidden", "true");
+    if (bus === null) {
+      if (route !== null && route.view === "bus" && (route.m !== null || route.p !== null)) {
+        route.m = null;
+        route.p = null;
+        history.replaceState(null, "", busHash(route.w, null, null));
+      }
+      return;
+    }
+    const open = bus.drawer.id !== null || bus.drawer.wp !== null;
+    bus.drawer.id = null;
+    bus.drawer.wp = null;
+    bus.extra.clear();
+    syncAddress();
+    if (open) {
+      renderLog();
+      renderPackages();
+    }
+  }
+
+  /** Look for a message that is outside the loaded window. `undefined` while it is looked for,
+   * `false` once it is known that there is none. */
+  function ensureExtra(S, id) {
+    if (S.byId.has(id) || S.extra.has(id)) return;
+    S.extra.set(id, undefined);
+    fetchOne(S, id).then((found) => {
+      if (found === undefined) S.extra.delete(id);
+      else S.extra.set(id, found);
+      if (bus === S) renderDrawer();
+    });
+  }
+
+  /** Which of the two the drawer shows: a message, or a package. */
+  function setDrawerMode(mode) {
+    const message = mode === "message";
+    show($("#d-kind"), message);
+    show($("#d-pkg-state"), !message);
+    if (!message) show($("#d-outcome"), false);
+    show($("#d-main"), message);
+    show($("#d-package"), !message);
+    show($("#d-missing"), false);
+  }
+
+  function renderDrawer() {
+    const S = bus;
+    if (S === null) return;
+    if (S.drawer.wp !== null) return renderPackageDrawer(S);
+    if (S.drawer.id !== null) renderMessageDrawer(S);
+  }
+
+  function renderMessageDrawer(S) {
+    const id = S.drawer.id;
+    const m = S.byId.get(id) || S.extra.get(id);
+    // The parent may be older than the loaded window; `null` when the message answers nothing.
+    const parent = isMessage(m) && m.reply_to !== null ? S.byId.get(m.reply_to) || S.extra.get(m.reply_to) : null;
+    const replies = isMessage(m) ? S.messages.filter((x) => x.reply_to === id) : [];
+    const signature = JSON.stringify(["message", m, parent, replies]);
+    if (signature === S.drawn) return;
+    S.drawn = signature;
+
+    const found = isMessage(m);
+    setDrawerMode("message");
+    show($("#d-main"), found);
+    show($("#d-missing"), !found);
+    if (!found) {
+      return text($("#d-missing"), m === false
+        ? "There is no message " + id + " on this bus."
+        : "Looking for message " + id + "\u2026");
+    }
+    setKind($("#d-kind"), $("#d-kind").lastElementChild, m.kind);
+    text($("#d-id"), "#" + m.msg_id);
+    const outcome = $("#d-outcome");
+    show(outcome, m.outcome !== null);
+    text(outcome, m.outcome === null ? "" : m.outcome);
+    if (outcome._name !== m.outcome) {
+      outcome._name = m.outcome;
+      outcome.className = "badge outcome" + (m.outcome === null ? "" : " o-" + m.outcome);
+    }
+    text($("#d-fromto"), m.sender + " \u2192 " + m.recipients.join(", "));
+    text($("#d-when"), fmtClock(m.at) + " \u00b7 " + fmtRel(m.at, Date.now()));
+    attr($("#d-when"), "title", fmtFull(m.at));
+    text($("#d-body"), m.body);
+
+    // What else the message carries: its tag, the message it answers, and how an ask to several
+    // members is answered when it says.
+    const meta = $("#d-meta");
+    const metaKey = JSON.stringify([m.tag, m.reply_to, m.answer === undefined ? null : m.answer]);
+    if (meta._key !== metaKey) {
+      meta._key = metaKey;
+      meta.replaceChildren();
+      const parts = [];
+      if (m.tag !== null) {
+        const tag = el("span");
+        tag.append("tag ", el("span", "mono", m.tag));
+        parts.push(tag);
+      }
+      if (m.reply_to !== null) {
+        const link = el("a", "mono", "answers #" + m.reply_to);
+        link.href = busHash(S.w, m.reply_to);
+        follow(link, m.reply_to);
+        parts.push(link);
+      }
+      if (m.answer !== undefined && m.answer !== null) {
+        parts.push(m.answer === "one" ? "one answer is enough" : "every receiver answers");
+      }
+      meta.append(...parts.flatMap((part, i) => (i === 0 ? [part] : [" \u00b7 ", part])));
+    }
+
+    sync($("#d-receipts"), m.recipients.map((who) => ({ who, ack: m.acks[who] })), (x) => x.who, makeAckRow, (row, x) => updateAckRow(row, x.who, x.ack));
+    show($("#d-parent-h"), m.reply_to !== null);
+    sync($("#d-parent"), m.reply_to === null ? [] : [m.reply_to], (n) => n, makeReplyCard,
+      (card, n) => updateReplyCard(card, n, S.byId.get(n) || S.extra.get(n)));
+    show($("#d-replies-h"), true);
+    text($("#d-replies-n"), String(replies.length));
+    sync($("#d-replies"), replies, (x) => x.msg_id, makeReplyCard, (card, x) => updateReplyCard(card, x.msg_id, x));
+  }
+
+  function makeAckRow() {
+    const row = el("div", "ackrow");
+    const how = el("span", "how");
+    row.append(makeMark(true, false), how);
+    return row;
+  }
+
+  function updateAckRow(row, who, ack) {
+    const [mark, how] = row.children;
+    updateMark(mark, { who, ack });
+    const verdict = mark._state === "accept" || mark._state === "reject" ? mark._state : "";
+    if (row._name !== verdict) {
+      row._name = verdict;
+      row.className = "ackrow" + (verdict === "" ? "" : " " + verdict);
+    }
+    const has = ack !== null && typeof ack === "object";
+    const when = has && typeof ack.acked_at === "string" ? moment(ack.acked_at) : null;
+    const note = has && typeof ack.note === "string" && ack.note !== "" ? ack.note : "";
+    let said;
+    if (verdict === "accept") said = "accepted";
+    else if (verdict === "reject") said = "rejected";
+    else if (has) said = "acknowledged";
+    else said = "not acknowledged yet";
+    if (when !== null) said += " at " + fmtFull(when);
+    if (note !== "") said += " \u2014 " + note;
+    text(how, said);
+  }
+
+  /** A message as shown inside the drawer: the one that is answered, or a reply to the open one. */
+  function makeReplyCard() {
+    const card = el("div", "reply");
+    const link = el("a", "mono");
+    const meta = el("span");
+    const head = el("div", "h");
+    head.append(link, meta);
+    const body = el("div", "b");
+    const marks = el("div", "rc");
+    card.append(head, body, marks);
+    link.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (bus !== null && card._id !== undefined) openMessage(card._id);
+    });
+    card._refs = { link, meta, body, marks };
+    return card;
+  }
+
+  function updateReplyCard(card, id, m) {
+    const S = bus;
+    const r = card._refs;
+    card._id = isMessage(m) ? id : undefined;
+    text(r.link, "#" + id);
+    show(r.marks, isMessage(m));
+    if (!isMessage(m)) {
+      // Not a link: there is nothing to open.
+      r.link.removeAttribute("href");
+      text(r.meta, "");
+      return text(r.body, m === false
+        ? "There is no message " + id + " on this bus."
+        : "Looking for message " + id + "\u2026");
+    }
+    r.link.href = busHash(S.w, id);
+    text(r.meta, m.sender + " \u00b7 " + fmtClock(m.at) + " \u00b7 " + m.kind);
+    text(r.body, m.body);
+    sync(r.marks, m.recipients.map((who) => ({ who, ack: m.acks[who] })), (x) => x.who, () => makeMark(true, true), updateMark);
+  }
+
+  /** A package in the drawer: its specification, its note, its paths and its history. */
+  function renderPackageDrawer(S) {
+    const id = S.drawer.wp;
+    const current = S.packages.find((p) => p.wp_id === id);
+    if (current !== undefined) S.drawer.pkg = current;
+    const pkg = S.drawer.pkg;
+    const signature = JSON.stringify(["package", pkg, current === undefined]);
+    if (signature === S.drawn) return;
+    S.drawn = signature;
+    setDrawerMode("package");
+    const missing = pkg === null || pkg === undefined;
+    show($("#d-package"), !missing);
+    show($("#d-missing"), missing);
+    if (missing) {
+      // Nothing of the package before it stays in the heading.
+      text($("#d-id"), "package #" + id);
+      show($("#d-pkg-state"), false);
+      text($("#d-fromto"), "");
+      text($("#d-when"), "");
+      return text($("#d-missing"), "There is no package " + id + " among those that have not ended.");
+    }
+
+    const now = Date.now();
+    const lost = isLost(pkg.assignee);
+    const late = pkg.delivery !== null && pkg.delivery < now;
+    text($("#d-id"), "package #" + id);
+    setPill($("#d-pkg-state"), $("#d-pkg-state-text"), pkg.state, "pkg-");
+    flag($("#d-pkg-state"), "lost", lost);
+    text($("#d-fromto"), pkg.title);
+    const facts = [];
+    if (pkg.requester !== "") facts.push("asked for by " + pkg.requester);
+    if (pkg.assignee !== null) facts.push("held by " + pkg.assignee + (lost ? " (unreachable)" : ""));
+    else if (pkg.named.length > 0) facts.push("named to " + pkg.named.join(", "));
+    facts.push("round " + pkg.round);
+    if (pkg.delivery !== null) facts.push((late ? "delivery time passed " : "delivery by ") + fmtClock(pkg.delivery) + " (" + fmtRel(pkg.delivery, now) + ")");
+    if (current === undefined) facts.push("no longer among the packages that have not ended");
+    text($("#d-when"), facts.join(" \u00b7 "));
+    flag($("#d-when"), "past", late);
+    text($("#d-pkg-spec"), pkg.spec);
+
+    const note = $("#d-pkg-note");
+    show(note, pkg.note !== null);
+    show($("#d-pkg-note-absent"), pkg.note === null);
+    if (pkg.note !== null) {
+      text(note.firstElementChild, (pkg.note.by === null ? "by nobody named" : "by " + pkg.note.by) + (pkg.note.at === null ? "" : " at " + fmtFull(pkg.note.at)));
+      text(note.lastElementChild, pkg.note.text);
+    }
+
+    text($("#d-pkg-paths-n"), String(pkg.paths.length));
+    sync($("#d-pkg-paths"), pkg.paths, (p) => p.path, makePathRow, (row, p) => {
+      const [mark, path, how] = row.children;
+      const name = "mark " + (p.locked ? "ok" : "wait");
+      if (mark._state !== name) {
+        mark._state = name;
+        mark.className = name;
+      }
+      text(path, p.path);
+      attr(path, "title", p.path);
+      // A lock is a cooperative record: it says that the path is taken, and stops nobody.
+      text(how, p.locked ? "locked" : "not locked");
+    });
+
+    text($("#d-pkg-history-n"), String(pkg.history.length));
+    sync($("#d-pkg-history"), pkg.history.map((h, i) => ({ ...h, i })), (h) => h.i, makeEventRow, (row, h) => {
+      const [when, what, who] = row.children;
+      text(when, fmtClock(h.at));
+      attr(when, "title", fmtFull(h.at));
+      // The kind of the event as AgentHex recorded it, read for the owner.
+      text(what, PACKAGE_EVENTS.has(h.event) ? PACKAGE_EVENTS.get(h.event) : h.event);
+      text(who, h.who === null ? "" : "by " + h.who);
+    });
+  }
+
+  function makePathRow() {
+    const row = el("div", "ackrow");
+    const mark = el("span", "mark");
+    mark.append(el("i"));
+    const path = el("span", "mono path");
+    const how = el("span", "how");
+    row.append(mark, path, how);
+    return row;
+  }
+
+  function makeEventRow() {
+    const row = el("div", "ackrow event");
+    row.append(el("span", "t"), el("span", "what"), el("span", "who"));
+    return row;
+  }
+
+  // ===== start =====
+
+  function bindStatic() {
+    window.addEventListener("hashchange", navigate);
+    document.addEventListener("visibilitychange", () => {
+      if (poller === null) return;
+      // Asked again while the tab is visible; while it is hidden only what is in flight finishes.
+      if (document.visibilityState === "hidden") poller.suspend();
+      else poller.resume();       // and at once, not at the next tick
+    });
+    $("#drawer-close").addEventListener("click", closeDrawer);
+    $("#backdrop").addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (event) => {
+      // Escape closes the drawer, unless a dialog is open above it: that one takes the key.
+      if (event.key === "Escape" && document.querySelector("dialog[open]") === null) closeDrawer();
+    });
+    bindDialogs();
+  }
+
+  bindStatic();
+  navigate();
+})();

@@ -52,7 +52,7 @@ How each figure in the stub is read:
 | `by_kind[k].withdrawn_then_sent_again_and_answered` | a withdrawn ask after which the same sender sent an ask with the same body to the same recipients, which was answered. Say in the module's docstring that this is how "sent again" is read. |
 | `proposals.*` | `message.sent` of kind `join-request` or `end-proposal`; `proposal.passed`, `.refused`, `.withdrawn`. `withdrawn_then_made_again_and_passed`: a withdrawn join request after which a `join-request` with the same `role` in its `data` passed; for an end proposal, one with the same proposer. `time_to_pass`: passed minus sent. |
 | `packages.*` | `package.made`, `.taken`, `.delivered`, `.accepted`, `.rework`, `.dropped`, `.failed`. `package.returned` carries `detail.cause`: `delivery_deadline` is `returned_late`, and `detail.assignee_member_id` says who held it then. `returned_then_taken_by_another`: a `package.returned` after which the next `package.taken` of that package has another member as its actor. `failed_then_made_again_and_taken`: a `package.failed` after which the same requester made a package with the same title that was taken. `made_to_taken`: the first taken minus made. `taken_to_delivered`: delivered minus the taken before it. |
-| `presence.*` | `probe.sent`; a probe message that has a receipt is answered; `member.unreachable`; `member.back`; `member.away`, with `detail.capped` true for `away_cut_to_cap` |
+| `presence.*` | `probe.sent`; a probe message that has a receipt is answered; `member.unreachable`; `member.back`; `member.busy` (including historical `member.away`), with `detail.capped` true for `busy_cut_to_cap` |
 | `warnings.*` | `warning.issued`, by `detail.warning`: `reply_overdue`, `vote_overdue`, `offer_overdue`, `delivery_overdue` |
 
 A spread's buckets are yours to choose; keep them few and rising, and say in the docstring which they are.
@@ -71,7 +71,7 @@ A rule speaks only when it has `advice.min_samples` cases, and when its share cr
 | `offer_due`, `offer_hard_due` | `too_short` | packages failed | made again and taken | `advice.too_short_share` |
 | `delivery_hard_due` | `too_short` | packages returned by their deadline | taken by another member at once | `advice.too_short_share` |
 | `probe_factor` | `too_eager` | members marked unreachable | that came back | `advice.came_back_share` |
-| `away_max` | `too_small` | away declarations | cut to the cap | `advice.too_short_share` |
+| `busy_max` | `too_small` | busy declarations | cut to the cap | `advice.too_short_share` |
 | locks | `directories` | packages that hold locks | whose locks cover `advice.folder_share` of their folder or more | `advice.folder_share` |
 
 When both verdicts on `ask_hold` cross the line, give the one with the larger share only. Each item's `says` is a sentence the owner can act on without reading anything else, for example: "`ask_hold` looks too short: of 3 holds that ran out, 2 were answered by the holder after all."
@@ -86,7 +86,7 @@ In `tests/test_metrics.py`, through the command line with the `Bus` helper and `
 2. Asks answered in time and late; withdrawn; with one answer and with every answer; held and not held; a hold that runs out and is then answered by the holder, and one answered by another.
 3. Proposals passed, refused, withdrawn; one withdrawn and made again and passed.
 4. Packages taken, delivered, accepted, reworked, dropped, failed, returned by the delivery deadline and then taken by another, failed and made again and taken.
-5. Presence: probes sent and answered, a member marked unreachable and coming back, an away cut to the cap.
+5. Presence: probes sent and answered, a member marked unreachable and coming back, an busy cut to the cap.
 6. Each of the four warnings counted apart.
 7. Each rule: it is silent below `advice.min_samples`, silent under its line, and speaks above it, with the right `setting`, `verdict`, `samples`, `share` and `line`. Change a line with `config set` and see the advice follow.
 8. A spread: its count, median, buckets rising, `null` last; empty when there is nothing.

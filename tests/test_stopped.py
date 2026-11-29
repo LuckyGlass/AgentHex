@@ -99,13 +99,13 @@ def change(bus: Bus, which: str) -> list[Any]:
         "ack": ["ack", "--as", "coder", "--msg-id", report],
         "vote": ["vote", "--as", "coder", "--msg-id", request, "--accept"],
         "end": ["end", "--as", "planner", "--note", "we are done here"],
-        "away": ["away", "--as", "coder", "20m", "--note", "the whole suite"],
+        "busy": ["busy", "--as", "coder", "20m", "--note", "the whole suite"],
         "leave": ["leave", "--as", "coder", "--handoff", "everything is in the notes"],
         "join": ["join", "--as", "newcomer", "--profile", applicant(bus, "newcomer"), "--key", bus.key],
     }[which]
 
 
-CHANGES = ["send", "ack", "vote", "end", "away", "leave", "join"]
+CHANGES = ["send", "ack", "vote", "end", "busy", "leave", "join"]
 
 
 # ---- what changes nothing
@@ -149,7 +149,7 @@ def test_the_owner_s_commands_still_work_on_a_stopped_bus(bus: Bus) -> None:
     """They are given in a terminal by the owner, who is told so and can start AgentHex (plan 6.4)."""
     add_member(bus, "coder")
 
-    assert call(bus, "config", "set", "away_max", "45m")[1]["value"] == 45 * MINUTE
+    assert call(bus, "config", "set", "busy_max", "45m")[1]["value"] == 45 * MINUTE
     assert call(bus, "admin", "eject", "coder", "--reason", "it never votes", "--confirm", "coder")[1]["state"] == "ejected"
     assert call(bus, "close")[1]["state"] == "closed"  # nobody is left: it closes at once
 

@@ -504,7 +504,7 @@ class Platform:
                 "beat": mark.get("beat"),
                 "version": __version__,
             },
-            "buses": [_bus_view(entry) for entry in registry.refresh()],
+            "buses": [_bus_view(entry) for entry in registry.snapshot()],
         }
 
     def _read(self, workspace: str) -> Store:

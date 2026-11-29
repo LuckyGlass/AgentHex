@@ -169,15 +169,15 @@ def test_the_bus_is_found_walking_up_from_a_subdirectory(bus: Bus, monkeypatch: 
 
 
 def test_of_nested_buses_the_nearest_is_found(bus: Bus, clock: ManualClock, monkeypatch: pytest.MonkeyPatch) -> None:
-    bus.call("config", "set", "away_max", "7m")
+    bus.call("config", "set", "busy_max", "7m")
     inner = bus.workspace / "inner"
     inner.mkdir()
     Bus(clock, inner)
     monkeypatch.delenv(busdir.ENV_BUS, raising=False)
     monkeypatch.chdir(inner)
-    assert call(clock, "config")["settings"]["away_max"]["for"] == "30m"
+    assert call(clock, "config")["settings"]["busy_max"]["for"] == "30m"
     monkeypatch.chdir(bus.workspace)
-    assert call(clock, "config")["settings"]["away_max"]["for"] == "7m"
+    assert call(clock, "config")["settings"]["busy_max"]["for"] == "7m"
 
 
 def test_the_bus_flag_goes_before_or_after_the_command(bus: Bus, elsewhere: Path) -> None:
@@ -263,11 +263,11 @@ def test_outside_a_repository_nothing_else_is_written(clock: ManualClock, place:
 def test_agenthex_writes_nothing_else_into_the_workspace(bus: Bus) -> None:
     add_member(bus, "coder")
     bus.call("roster", "--as", "coder")
-    bus.call("away", "--as", "coder", "5m", "--note", "busy")
-    bus.call("config", "set", "away_max", "12m")
+    bus.call("busy", "--as", "coder", "5m", "--note", "busy")
+    bus.call("config", "set", "busy_max", "12m")
     bus.call("key", "rotate")
     bus.call("log")
-    attempt(bus, "away", "--as", "coder", "abc")
+    attempt(bus, "busy", "--as", "coder", "abc")
     bus.call("close")
 
     written = tree(bus.workspace)

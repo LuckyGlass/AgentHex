@@ -651,7 +651,7 @@ def test_the_status_of_a_bus_answers_what_the_command_line_shows_with_the_settin
     add_member(bus, "coder")
     add_member(bus, "ghost", state="unreachable")
     ask = bus.send("planner", "coder", "where do we stand?")["msg_id"]
-    bus.call("config", "set", "away_max", "45m")
+    bus.call("config", "set", "busy_max", "45m")
     clock.advance(MINUTE)
 
     out = site.status(bus).data
@@ -666,7 +666,7 @@ def test_the_status_of_a_bus_answers_what_the_command_line_shows_with_the_settin
     ]
     assert [(a["msg_id"], a["awaiting"]) for a in out["asks"]] == [(ask, ["coder"])]  # what is waited for
     assert (out["proposals"], out["packages"]) == ([], [])
-    assert out["settings"]["away_max"] == {"ms": 45 * MINUTE, "for": "45m"}
+    assert out["settings"]["busy_max"] == {"ms": 45 * MINUTE, "for": "45m"}
 
 
 def test_the_log_of_a_bus_answers_what_the_command_line_shows_with_the_receipts(site: Site, bus: Bus, clock: ManualClock) -> None:
@@ -735,7 +735,7 @@ def test_a_request_the_interface_does_not_know_is_a_failure_in_json(site: Site, 
 @pytest.mark.parametrize(
     "args",
     [
-        ["config", "set", "away_max", "45m"],
+        ["config", "set", "busy_max", "45m"],
         ["close"],
         ["admin", "eject", "coder", "--reason", "it never votes", "--confirm", "coder"],
         ["admin", "release", "src/a.py", "--reason", "the owner needs it", "--confirm", "src/a.py"],
@@ -816,7 +816,7 @@ def test_what_is_not_one_of_the_owner_s_commands_is_refused(site: Site, bus: Bus
     "args, given_only_as",
     [
         (["config"], "`config set`"),
-        (["config", "unset", "away_max"], "`config set`"),
+        (["config", "unset", "busy_max"], "`config set`"),
         (["key"], "`key rotate`"),
         (["admin"], "`admin eject`; `admin release`"),
         (["admin", "promote", "coder"], "`admin eject`; `admin release`"),
@@ -976,7 +976,7 @@ def test_every_answer_is_json_with_the_policy_and_carries_no_cross_origin_header
         ("/api/buses under another name", site.get("/api/buses", host="elsewhere.example")),
         ("/api/buses without the token", site.post("/api/buses", {"workspace": "C:/nowhere"}, token=None)),
         ("/api/buses with a body that is no JSON", site.post("/api/buses", b"[1]")),
-        ("/api/bus/command", site.command(bus, "config", "set", "away_max", "45m")),
+        ("/api/bus/command", site.command(bus, "config", "set", "busy_max", "45m")),
         ("/api/bus/command refused", site.command(bus, "send")),
     ]
     assert [answer.status for _, answer in asked] == [200, 200, 200, 200, 200, 404, 404, 403, 403, 400, 200, 400]
@@ -1004,6 +1004,7 @@ def test_reading_the_status_and_the_log_changes_nothing_on_the_bus(site: Site, b
 
         assert site.status(bus).status == 200
         assert site.log(bus).status == 200
+        assert site.get(f"/api/bus/metrics?w={quote(at(bus), safe='')}").status == 200
         assert site.get("/api/buses").status == 200
 
         assert store_files(bus.dir) == before
@@ -1015,6 +1016,19 @@ def test_reading_the_status_and_the_log_changes_nothing_on_the_bus(site: Site, b
     assert site.log(bus).status == 200
 
     assert as_before(bus.dir, before)
+
+
+def test_the_control_panel_reads_a_new_state_without_updating_the_registry(site: Site, bus: Bus) -> None:
+    bus.call("close")
+    path = registry.registry_path()
+    before = path.read_bytes()
+    assert registry.find(bus.workspace)["state"] == "open"
+
+    answer = site.get("/api/buses")
+
+    assert answer.status == 200
+    assert [entry["state"] for entry in answer.data["buses"]] == ["closed"]
+    assert path.read_bytes() == before
 
 
 # ---- one platform

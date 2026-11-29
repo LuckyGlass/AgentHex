@@ -83,7 +83,7 @@ def test_the_owners_commands_are_nobodys_call(bus: Bus) -> None:
     add_member(bus, "coder")
     bus.call("config")
     bus.call("log")
-    bus.call("config", "set", "away_max", "12m")
+    bus.call("config", "set", "busy_max", "12m")
     assert member_row(bus, "coder")["last_seen_ms"] == start
 
 
@@ -278,21 +278,21 @@ def test_a_member_comes_back_on_a_bus_where_nobody_can_be_told(bus: Bus) -> None
     assert facts(bus, "member.back") == [("member.back", f"member:{coder}", "coder")]
 
 
-# ---- away
+# ---- busy
 
 
-def test_away_is_cut_to_away_max_and_the_call_says_so(bus: Bus) -> None:
+def test_busy_is_cut_to_busy_max_and_the_call_says_so(bus: Bus) -> None:
     coder = add_member(bus, "coder", poll_interval_ms=SIXTY)
     start = bus.clock.now()
 
-    out = bus.call("away", "--as", "coder", "2h", "--note", "full test suite")
+    out = bus.call("busy", "--as", "coder", "2h", "--note", "full test suite")
 
     until = start + 30 * MINUTE
     assert out == {
         "ok": True,
         "role": "coder",
-        "away_until": clock.iso(until),
-        "away_until_ms": until,
+        "busy_until": clock.iso(until),
+        "busy_until_ms": until,
         "capped": True,
         "note": "full test suite",
     }
@@ -302,21 +302,21 @@ def test_away_is_cut_to_away_max_and_the_call_says_so(bus: Bus) -> None:
         until,
         "full test suite",
     )
-    assert facts(bus, "member.away") == [("member.away", f"member:{coder}", "coder")]
+    assert facts(bus, "member.busy") == [("member.busy", f"member:{coder}", "coder")]
 
     # The cap is the owner's to move.
-    bus.call("config", "set", "away_max", "10m")
-    out = bus.call("away", "--as", "coder", "20m")
-    assert (out["capped"], out["away_until_ms"]) == (True, start + 10 * MINUTE)
-    out = bus.call("away", "--as", "coder", "5m", "--note", "quick")
-    assert (out["capped"], out["away_until_ms"], out["note"]) == (False, start + 5 * MINUTE, "quick")
+    bus.call("config", "set", "busy_max", "10m")
+    out = bus.call("busy", "--as", "coder", "20m")
+    assert (out["capped"], out["busy_until_ms"]) == (True, start + 10 * MINUTE)
+    out = bus.call("busy", "--as", "coder", "5m", "--note", "quick")
+    assert (out["capped"], out["busy_until_ms"], out["note"]) == (False, start + 5 * MINUTE, "quick")
 
 
-def test_an_away_member_is_sent_no_probe_until_one_interval_after_the_declared_time(
+def test_a_busy_member_is_sent_no_probe_until_one_interval_after_the_declared_time(
     bus: Bus,
 ) -> None:
     add_member(bus, "coder", poll_interval_ms=SIXTY)
-    bus.call("away", "--as", "coder", "20m", "--note", "full test suite")
+    bus.call("busy", "--as", "coder", "20m", "--note", "full test suite")
 
     for ms in (5 * MINUTE, 5 * MINUTE, 5 * MINUTE, 4 * MINUTE, 59_000, 1_000):
         assert bus.tick(ms) == 0
@@ -328,15 +328,15 @@ def test_an_away_member_is_sent_no_probe_until_one_interval_after_the_declared_t
     assert recipients_of(bus, messages(bus, "probe")[0]["id"]) == ["coder"]
 
 
-def test_the_next_call_ends_the_away_and_nothing_is_counted_against_the_member(bus: Bus) -> None:
+def test_the_next_call_ends_the_busy_and_nothing_is_counted_against_the_member(bus: Bus) -> None:
     add_member(bus, "coder", poll_interval_ms=SIXTY)
     start = bus.clock.now()
-    bus.call("away", "--as", "coder", "20m", "--note", "full test suite")
+    bus.call("busy", "--as", "coder", "20m", "--note", "full test suite")
     bus.tick(5 * MINUTE)
 
     out = bus.call("roster", "--as", "coder")
 
-    assert "away" not in next(m for m in out["members"] if m["role"] == "coder")
+    assert "busy" not in next(m for m in out["members"] if m["role"] == "coder")
     row = member_row(bus, "coder")
     assert (row["away_until_ms"], row["away_note"], row["last_seen_ms"]) == (
         None,
@@ -348,9 +348,9 @@ def test_the_next_call_ends_the_away_and_nothing_is_counted_against_the_member(b
     assert len(probes(bus, "coder")) == 1
 
 
-def test_an_away_member_that_never_comes_back_is_marked_unreachable(bus: Bus) -> None:
+def test_a_busy_member_that_never_comes_back_is_marked_unreachable(bus: Bus) -> None:
     add_member(bus, "coder", poll_interval_ms=SIXTY)
-    bus.call("away", "--as", "coder", "20m", "--note", "full test suite")
+    bus.call("busy", "--as", "coder", "20m", "--note", "full test suite")
 
     bus.tick(21 * MINUTE)  # probed one interval after the declared time
     bus.tick(SIXTY)
@@ -365,17 +365,17 @@ def test_a_call_that_fails_changes_nothing_not_even_the_presence_of_the_caller(b
     with it: what stands afterwards is what stood before."""
     add_member(bus, "coder", poll_interval_ms=SIXTY)
     start = bus.clock.now()
-    bus.call("away", "--as", "coder", "20m", "--note", "full test suite")
+    bus.call("busy", "--as", "coder", "20m", "--note", "full test suite")
     bus.tick(5 * MINUTE)
 
-    code, out = attempt(bus, "away", "--as", "coder", "abc")
+    code, out = attempt(bus, "busy", "--as", "coder", "abc")
 
     assert (code, out["error"]["code"]) == (2, "invalid_argument")
     row = member_row(bus, "coder")
     assert (row["away_until_ms"], row["last_seen_ms"]) == (start + 20 * MINUTE, start)
 
 
-def test_an_ask_an_away_member_held_goes_back_to_the_others_when_it_is_marked_unreachable(
+def test_an_ask_a_busy_member_held_goes_back_to_the_others_when_it_is_marked_unreachable(
     bus: Bus,
 ) -> None:
     """When the holder of an ask is marked unreachable, its hold ends at once (I13)."""
@@ -393,7 +393,7 @@ def test_an_ask_an_away_member_held_goes_back_to_the_others_when_it_is_marked_un
     assert [m["msg_id"] for m in bus.inbox("coder")] == [ask]  # coder took it first
     assert bus.inbox("reviewer") == []  # and it is kept from reviewer meanwhile
 
-    bus.call("away", "--as", "coder", "20m")
+    bus.call("busy", "--as", "coder", "20m")
     bus.tick(21 * MINUTE)
     bus.tick(SIXTY)
 
@@ -420,9 +420,9 @@ def test_roster_shows_each_member_and_how_it_stands(bus: Bus) -> None:
     )
     add_member(bus, "ghost", poll_interval_ms=SIXTY)
     add_member(bus, "quitter", state="left")
-    bus.call("away", "--as", "coder", "20m", "--note", "full test suite")
+    bus.call("busy", "--as", "coder", "20m", "--note", "full test suite")
     bus.tick(SIXTY)
-    bus.tick(SIXTY)  # ghost has not been heard of since; coder's away still holds
+    bus.tick(SIXTY)  # ghost has not been heard of since; coder's busy still holds
 
     out = bus.call("roster", "--as", "planner")
 
@@ -446,9 +446,9 @@ def test_roster_shows_each_member_and_how_it_stands(bus: Bus) -> None:
             "state": "unreachable", "last_seen": clock.iso(start),
         },
     ]
-    # `away` is a mark on a member, shown only on the member that carries it.
-    assert out["members"][1]["away"] == {"until": clock.iso(start + 20 * MINUTE), "note": "full test suite"}
-    assert ["away" in m for m in out["members"]] == [False, True, False]
+    # `busy` is a mark on a member, shown only on the member that carries it.
+    assert out["members"][1]["busy"] == {"until": clock.iso(start + 20 * MINUTE), "note": "full test suite"}
+    assert ["busy" in m for m in out["members"]] == [False, True, False]
 
 
 # ---- the facts it leaves
@@ -456,15 +456,15 @@ def test_roster_shows_each_member_and_how_it_stands(bus: Bus) -> None:
 
 def test_presence_leaves_a_fact_for_each_step(bus: Bus) -> None:
     coder = add_member(bus, "coder", poll_interval_ms=SIXTY)
-    bus.call("away", "--as", "coder", "5m")
+    bus.call("busy", "--as", "coder", "5m")
     bus.tick(5 * MINUTE)
     bus.tick(SIXTY)
     bus.tick(SIXTY)
     bus.call("roster", "--as", "coder")
     probe = messages(bus, "probe")[0]["id"]
 
-    assert facts(bus, "member.away", "probe.sent", "member.unreachable", "member.back") == [
-        ("member.away", f"member:{coder}", "coder"),
+    assert facts(bus, "member.busy", "probe.sent", "member.unreachable", "member.back") == [
+        ("member.busy", f"member:{coder}", "coder"),
         ("probe.sent", f"msg:{probe}", None),
         ("member.unreachable", f"member:{coder}", None),
         ("member.back", f"member:{coder}", "coder"),

@@ -158,14 +158,14 @@ def test_frame_empty_bus_sections_are_single_lines(bus: Bus) -> None:
         assert len(matching) == 1, f"expected one compact line for {heading}, got {matching}"
 
 
-def test_frame_highlights_unreachable_away_and_quiet_over_interval(two: Bus) -> None:
-    # Put planner away, and let coder go quiet past its 5m poll interval (without ticking yet).
-    two.call("away", "--as", "planner", "20m", "--note", "building")
+def test_frame_highlights_unreachable_busy_and_quiet_over_interval(two: Bus) -> None:
+    # Mark planner busy, and let coder go quiet past its 5m poll interval (without ticking yet).
+    two.call("busy", "--as", "planner", "20m", "--note", "building")
     two.clock.advance(6 * MINUTE)
     data = _snapshot(two)
     lines = monitor.frame(data, width=120, height=50, color=False)
     joined = "\n".join(lines)
-    assert "away" in joined
+    assert "busy" in joined
     assert "quiet" in joined
 
     # Now tick so coder is probed and then marked unreachable.

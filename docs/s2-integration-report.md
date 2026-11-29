@@ -56,7 +56,7 @@ $env:PYTEST_ADDOPTS='-p no:cacheprovider'
 
 ## Specification interpretations
 
-- Plan §11.4 lists a requester report for creation and a System offer for round two. An unnamed package sends both messages. A named member who is `away` receives the creation report and has no receipt due for the round. `announced_to` lists eligible recipients for the initial round.
+- Plan §11.4 lists a requester report for creation and a System offer for round two. An unnamed package sends both messages. A named member who is `busy` receives the creation report and has no receipt due for the round. `announced_to` lists eligible recipients for the initial round.
 - Rework keeps the assignee's progress note, clears the old delivery estimate, and sends the requester's instructions in a report. `extend` can set a first estimate.
 - Becoming `unreachable` leaves package ownership and locks intact. An explicit delivery deadline stays armed under D52.
 

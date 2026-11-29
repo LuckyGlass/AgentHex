@@ -1,7 +1,7 @@
 """Presence: what the bus knows about whether a member is still there (plan section 8.4).
 
 Joining promises that a member will not go longer than its declared interval
-without checking its inbox. Every call keeps that promise; `away` suspends it for a
+without checking its inbox. Every call keeps that promise; `busy` suspends it for a
 declared time; a member that breaks it is probed, and marked unreachable when the
 probe is not answered. Unreachable is reversible.
 """
@@ -25,7 +25,7 @@ from agenthex.store import PRESENT, UNREACHABLE, Store
 def arm_quiet(store: Store, now: int, member_id: int, *, from_ms: int | None = None) -> None:
     """Restart the promise: a probe goes out if the member is not seen for one interval.
 
-    A member that is `away` is given one more interval after the time it declared,
+    A member that is `busy` is given one more interval after the time it declared,
     and is then treated like any other.
     """
     row = store.member(member_id)
@@ -33,9 +33,9 @@ def arm_quiet(store: Store, now: int, member_id: int, *, from_ms: int | None = N
         pending.cancel(store, pending.MEMBER_QUIET, member_id)
         return
     interval = int(row["poll_interval_ms"])
-    away_until = row["away_until_ms"]
-    if away_until is not None and int(away_until) > now:
-        base = int(away_until)
+    busy_until = row["away_until_ms"]
+    if busy_until is not None and int(busy_until) > now:
+        base = int(busy_until)
     else:
         base = now if from_ms is None else from_ms
     pending.arm(store, pending.MEMBER_QUIET, member_id, base + interval)
@@ -57,7 +57,7 @@ def open_probes(store: Store, member_id: int) -> list[sqlite3.Row]:
 def touch(store: Store, now: int, member_id: int) -> None:
     """The first step of a settling made for a member: its call is the proof of life.
 
-    Refreshes its last-seen time, ends its `away`, brings it back if it was
+    Refreshes its last-seen time, ends its `busy`, brings it back if it was
     unreachable, answers any probe it was sent, and restarts the promise.
     """
     row = store.member(member_id)
@@ -133,8 +133,8 @@ def member_quiet(store: Store, now: int, ref: str) -> None:
     row = store.member(member_id)
     if row is None or row["state"] != PRESENT:
         return
-    away_until = row["away_until_ms"]
-    if away_until is not None and int(away_until) > now:
+    busy_until = row["away_until_ms"]
+    if busy_until is not None and int(busy_until) > now:
         arm_quiet(store, now, member_id)
         return
     if open_probes(store, member_id):
@@ -177,13 +177,13 @@ def probe_expired(store: Store, now: int, ref: str) -> None:
 # ---- commands
 
 
-def away(
+def busy(
     store: Store, now: int, *, actor: sqlite3.Row, duration_ms: int, note: str | None
 ) -> dict[str, Any]:
-    """Declare a long task (D46). A declaration longer than `away_max` is cut to it."""
+    """Declare time spent working without attending to new messages (D46, D69)."""
     if duration_ms <= 0:
         raise BadArgument("the duration must be longer than nothing")
-    cap = int(settingsmod.load(store)["away_max"])
+    cap = int(settingsmod.load(store)["busy_max"])
     until = now + min(duration_ms, cap)
     store.run(
         "UPDATE members SET away_until_ms = ?, away_note = ? WHERE id = ?",
@@ -192,7 +192,7 @@ def away(
     events.record(
         store,
         now,
-        events.MEMBER_AWAY,
+        events.MEMBER_BUSY,
         f"member:{int(actor['id'])}",
         int(actor["id"]),
         detail={"until_ms": until, "capped": duration_ms > cap},
@@ -200,8 +200,8 @@ def away(
     arm_quiet(store, now, int(actor["id"]))
     return {
         "role": actor["role"],
-        "away_until": clockmod.iso(until),
-        "away_until_ms": until,
+        "busy_until": clockmod.iso(until),
+        "busy_until_ms": until,
         "capped": duration_ms > cap,
         "note": note,
     }
@@ -224,7 +224,7 @@ def member_view(store: Store, now: int, row: sqlite3.Row) -> dict[str, Any]:
         "quiet_for_ms": max(0, now - int(row["last_seen_ms"])),
     }
     if row["away_until_ms"] is not None:
-        view["away"] = {"until": clockmod.iso(int(row["away_until_ms"])), "note": row["away_note"]}
+        view["busy"] = {"until": clockmod.iso(int(row["away_until_ms"])), "note": row["away_note"]}
     return view
 
 

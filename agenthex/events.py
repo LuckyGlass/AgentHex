@@ -22,7 +22,7 @@ MEMBER_REPLACED = "member.replaced"
 MEMBER_EJECTED = "member.ejected"
 MEMBER_UNREACHABLE = "member.unreachable"
 MEMBER_BACK = "member.back"
-MEMBER_AWAY = "member.away"
+MEMBER_BUSY = "member.busy"
 
 # Messages.
 MESSAGE_SENT = "message.sent"
