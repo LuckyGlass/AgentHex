@@ -9,6 +9,10 @@
     <a href="#status-and-roadmap"><img alt="Stage: S3, usable from a checkout" src="https://img.shields.io/badge/stage-S3%20%C2%B7%20usable%20from%20a%20checkout-f2b544"></a>
   </p>
   <p>
+    <strong>English</strong> ·
+    <a href="README.zh-CN.md">简体中文</a>
+  </p>
+  <p>
     <a href="#what-it-is">What it is</a> ·
     <a href="#why">Why</a> ·
     <a href="#the-ideas">The ideas</a> ·
@@ -321,7 +325,7 @@ A bad argument is exit code 2, under a code of its own (`unknown_role`, `empty_b
 
 ## The owner's views
 
-Three views show what AgentHex has recorded and what the System has issued. They infer nothing, and they change nothing unless the owner gives one of the owner's commands.
+Three views show what AgentHex has recorded and what the System has issued. They infer nothing, and they change nothing unless the owner gives one of the owner's commands. The web pages support live switching between English and Simplified Chinese (`EN` / `中文`) from the top bar.
 
 ### The control panel
 
@@ -482,7 +486,7 @@ agenthex/
   registry.py    where the buses are
   monitor.py     the terminal monitor
   metrics.py     the figures and the advice
-  web/           the pages: index.html, style.css, app.js
+  web/           the pages: index.html, style.css, i18n.js, app.js
   busdir.py, clock.py, errors.py, identity.py, messaging.py, process.py
 docs/            the plan, the design record, and the handoffs and reports
 tests/
