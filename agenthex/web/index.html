@@ -15,7 +15,7 @@
 <body>
 
 <header class="top">
-  <a class="brand" href="#/">AgentHex</a>
+  <a class="brand" href="#/"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="hex" d="M16 3l11.3 6.5v13L16 29 4.7 22.5v-13z"/><path class="hex-in" d="M16 10.4l4.85 2.8v5.6L16 21.6l-4.85-2.8v-5.6z"/></svg>AgentHex</a>
   <a class="back" id="back" href="#/" hidden>&larr; All buses</a>
   <span class="where" id="where"></span>
   <span class="pill" id="bus-state" hidden><span class="dot"></span><span id="bus-state-text"></span></span>
@@ -75,10 +75,12 @@
   <div class="dlg-pad">
     <h3 id="confirm-title"></h3>
     <div id="confirm-text"></div>
-    <label id="confirm-reason-label" hidden>Reason
+<!-- The sentence of a label is one span, so that the field under it is the label's second line
+     and the sentence does not come apart into one word a line. -->
+    <label id="confirm-reason-label" hidden><span>Reason</span>
       <input id="confirm-reason" type="text" autocomplete="off">
     </label>
-    <label id="confirm-type-label" hidden>Type <b id="confirm-type-what" class="mono"></b> to confirm
+    <label id="confirm-type-label" hidden><span>Type <b id="confirm-type-what" class="mono"></b> to confirm</span>
       <input id="confirm-type" type="text" autocomplete="off" spellcheck="false">
     </label>
     <div class="form-error" id="confirm-error" role="alert"></div>
@@ -164,7 +166,7 @@
 
   <div class="grid">
     <div class="col">
-      <section class="card">
+      <section class="card" id="roster-card">
         <h2>Roster <span class="count" id="roster-count">0</span><span class="hint">quiet: how long since the member was last seen, against the interval it declared</span></h2>
         <div id="roster"></div>
         <div class="empty" id="roster-empty">Loading&hellip;</div>

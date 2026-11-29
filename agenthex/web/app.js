@@ -127,6 +127,11 @@
   }
 
   const flatten = (body) => body.replace(/\s+/g, " ").trim();
+  /** A path as the folder it names and the path above it: `["demo", "D:\\work\\"]`. */
+  const splitPath = (path) => {
+    const cut = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+    return cut < 0 ? [path, ""] : [path.slice(cut + 1) || path, path.slice(0, cut + 1)];
+  };
   /** Whether a message was fetched: `undefined` while it is looked for, `false` when there is none. */
   const isMessage = (value) => value !== undefined && value !== null && value !== false;
 
@@ -745,6 +750,11 @@
   function makeBusRow(entry) {
     const tr = el("tr");
     const link = el("a", "ws");
+    // The folder on one line and the path above it on the next: every row begins with the same
+    // long prefix, and it is the folder that tells one bus from another.
+    const leaf = el("span", "leaf");
+    const parent = el("span", "parent");
+    link.append(leaf, parent);
     const cellWorkspace = el("td");
     cellWorkspace.append(link);
     const pillLabel = el("span");
@@ -765,14 +775,16 @@
     const cellActions = el("td", "acts");
     cellActions.append(destroy);
     tr.append(cellWorkspace, cellState, cellMembers, made, cellActions);
-    tr._refs = { link, pill, pillLabel, total, present, unreachable, made, destroy };
+    tr._refs = { link, leaf, parent, pill, pillLabel, total, present, unreachable, made, destroy };
     return tr;
   }
 
   function updateBusRow(tr, entry) {
     const r = tr._refs;
     const workspace = String(entry.workspace);
-    text(r.link, workspace);
+    const [folder, above] = splitPath(workspace);
+    text(r.leaf, folder);
+    text(r.parent, above);
     r.link.href = busHash(workspace, null);
     attr(r.link, "title", workspace + "\nOpen the panel of this bus");
     setPill(r.pill, r.pillLabel, entry.state);
@@ -1843,6 +1855,7 @@
     "package.failed": "failed: nobody took it",
     "package.returned": "returned to open",
     "package.delivery_changed": "delivery time changed",
+    "package.noted": "note written",
     "lock.claimed": "paths locked",
     "lock.released": "paths unlocked",
   }));
