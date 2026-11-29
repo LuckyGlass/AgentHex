@@ -22,6 +22,7 @@
   const TIMEOUT_MS = 10000;          // an answer that takes longer is given up on
   const COMMAND_TIMEOUT_MS = 30000;
   const LOG_LIMIT = 200;             // the messages shown until the owner asks for more
+  const FILTER_PAUSE_MS = 120;      // the search is applied this long after the last keystroke
   const TOKEN_HEADER = "X-AgentHex-Token";
   const SVG_NS = "http://www.w3.org/2000/svg";
   const SYSTEM = "System";
@@ -643,6 +644,11 @@
       return;
     }
     closeDrawer();               // while the old route is still the current one
+    if (bus !== null && bus.refilter !== 0) {
+      // A search still waiting to be applied belongs to the page that is being left.
+      clearTimeout(bus.refilter);
+      bus.refilter = 0;
+    }
     route = next;
     stopPolling();
     hideNotice();
@@ -853,6 +859,7 @@
       busy: {},                 // the commands in flight
       drawer: { id: null, wp: null, pkg: null },   // the message or the package on show
       drawn: "",                // what the drawer last showed
+      refilter: 0,              // the timer that applies the search once the typing pauses
     };
   }
 
@@ -889,13 +896,19 @@
       $("#" + id).addEventListener("change", (event) => {
         S.filters[name] = event.target.value;
         flag(event.target, "on", event.target.value !== "");
-        renderLog();
+        applyFilters();
       });
     }
     $("#f-q").addEventListener("input", (event) => {
       S.filters.q = event.target.value;
       flag(event.target, "on", event.target.value.trim() !== "");
-      renderLog();
+      // Applied when the typing pauses. To show what a filter leaves is a layout of the table,
+      // and a keystroke must not wait for it: with the whole log loaded that is a long moment.
+      clearTimeout(S.refilter);
+      S.refilter = setTimeout(() => {
+        S.refilter = 0;
+        applyFilters();
+      }, FILTER_PAUSE_MS);
     });
     $("#log-more").addEventListener("click", () => {
       S.limit *= 2;
@@ -935,6 +948,8 @@
     ]);
     if (failure !== null) throw failure;
     if (bus === S && !signal.aborted) {
+      // Both answers are in: the lanes (from the roster) and the dots (from the log) are of one moment.
+      renderTimeline();
       await Promise.all([refreshExtras(S, signal), refreshMetrics(S, signal)]);
     }
   }
@@ -2011,21 +2026,6 @@
     flag(row, "lost", lost);
   }
 
-  function visibleMessages(S) {
-    const f = S.filters;
-    const wanted = f.q.trim().toLowerCase();
-    const out = [];
-    for (let i = S.messages.length - 1; i >= 0; i--) {      // the newest first
-      const m = S.messages[i];
-      if (f.role !== "" && m.sender !== f.role && !m.recipients.includes(f.role)) continue;
-      if (f.kind !== "" && m.kind !== f.kind) continue;
-      if (f.tag !== "" && m.tag !== f.tag) continue;
-      if (wanted !== "" && !m.body.toLowerCase().includes(wanted)) continue;
-      out.push(m);
-    }
-    return out;
-  }
-
   function renderLog() {
     const S = bus;
     if (S === null) return;
@@ -2036,18 +2036,47 @@
       S.seen.roles.add(m.sender);
       for (const who of m.recipients) S.seen.roles.add(who);
     }
-    const list = visibleMessages(S);
-    sync($("#log-body"), list, (m) => m.msg_id, makeRow, updateRow);
-    text($("#log-count"), list.length === all.length ? String(all.length) : list.length + " / " + all.length);
-    show($("#log-empty"), list.length === 0);
-    text($("#log-empty"), all.length === 0
-      ? (S.loaded ? "No message has been sent on this bus yet." : "Loading\u2026")
-      : "No message matches the filters.");
+    // One row for every message that is loaded, the newest first, kept whether or not the filters
+    // show it: a filter hides rows and shows them again, and never rebuilds them.
+    sync($("#log-body"), all.slice().reverse(), (m) => m.msg_id, makeRow, updateRow);
+    applyFilters();
     renderLogFoot(S, all.length);
     fillSelect($("#f-role"), "Every role", S.seen.roles, rosterRoles());
     fillSelect($("#f-kind"), "Every kind", S.seen.kinds, kindsInUse());
     fillSelect($("#f-tag"), "Every tag", S.seen.tags, new Set());
-    renderTimeline();
+    // The timeline is not drawn here: no filter changes it. It is drawn when the messages or the
+    // members change (in busWork), and when the drawer marks a message or stops marking it.
+  }
+
+  /** Hide the rows the filters leave out and show the others, and say how many are shown. This is
+   * all a filter costs: no row is made again, and what the last answer put in a row still holds. */
+  function applyFilters() {
+    const S = bus;
+    if (S === null) return;
+    const f = S.filters;
+    const wanted = f.q.trim().toLowerCase();
+    const total = S.messages.length;
+    let shown = 0;
+    for (const row of $("#log-body").children) {
+      const m = row._message;
+      const on = m !== undefined
+        && (f.role === "" || m.sender === f.role || m.recipients.includes(f.role))
+        && (f.kind === "" || m.kind === f.kind)
+        && (f.tag === "" || m.tag === f.tag)
+        && (wanted === "" || m.body.toLowerCase().includes(wanted));
+      if (on) shown++;
+      // Written only where it changes: an answer that changes nothing hides and shows nothing.
+      if (row.hidden === on) {
+        row.hidden = !on;
+        // updateRow passed this row over while it was hidden; it is shown now.
+        if (on) updateRow(row, m);
+      }
+    }
+    text($("#log-count"), shown === total ? String(total) : shown + " / " + total);
+    show($("#log-empty"), shown === 0);
+    text($("#log-empty"), total === 0
+      ? (S.loaded ? "No message has been sent on this bus yet." : "Loading\u2026")
+      : "No message matches the filters.");
   }
 
   function renderLogFoot(S, total) {
@@ -2122,6 +2151,10 @@
   }
 
   function updateRow(tr, m) {
+    // A row that the filters hide is brought up to date when they show it again, and not at
+    // every answer: applyFilters does it then.
+    tr._message = m;
+    if (tr.hidden) return;
     const S = bus;
     const r = tr._refs;
     flag(tr, "sys", m.sender === SYSTEM);
@@ -2443,6 +2476,7 @@
     ensureExtra(S, id);
     renderDrawer();
     renderLog();
+    renderTimeline();
   }
 
   function openPackage(id) {
@@ -2482,6 +2516,7 @@
     if (open) {
       renderLog();
       renderPackages();
+      renderTimeline();
     }
   }
 

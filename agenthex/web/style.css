@@ -343,6 +343,9 @@ th {
 }
 td { border-bottom: 1px solid var(--line); vertical-align: top; font-size: 13px; color: var(--text); }
 tbody tr:last-child td { border-bottom: 0; }
+/* A filter hides rows of the message log instead of taking them out, so the rule under the table
+   follows the last row that is shown, which need not be the last row there is. */
+table.flow tbody tr:not([hidden]):not(:has(~ tr:not([hidden]))) td { border-bottom: 0; }
 td.t { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
 td.t .id { color: var(--dim); font-size: 11px; }
 td.acts { text-align: right; white-space: nowrap; }
