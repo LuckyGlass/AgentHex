@@ -203,40 +203,36 @@ def timeline(store: Store, now: int) -> dict[str, Any]:
     fetches the full message on demand via `log(..., msg_id=...)`.
     """
     del now
-    roles = {int(row["id"]): str(row["role"]) for row in store.all("SELECT id, role FROM members")}
-    recipients_by_msg: dict[int, list[str]] = {}
-    pending_by_msg: dict[int, list[str]] = {}
-    for row in store.all(
-        """
-        SELECT r.msg_id, r.member_id, CASE WHEN rc.msg_id IS NOT NULL THEN 1 ELSE 0 END AS acked
-        FROM recipients r
-        LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
-        ORDER BY r.msg_id, r.member_id
-        """
-    ):
-        msg_id = int(row["msg_id"])
-        role = roles[int(row["member_id"])]
-        recipients_by_msg.setdefault(msg_id, []).append(role)
-        if not row["acked"]:
-            pending_by_msg.setdefault(msg_id, []).append(role)
-
+    # One SELECT keeps admissions, messages, and receipts in one SQLite snapshot.
+    # Separate autocommit reads can meet a new member after loading the role map.
     out: list[dict[str, Any]] = []
     for row in store.all(
-        "SELECT id, created_ms, sender_member_id, kind, reply_to FROM messages ORDER BY id"
+        """
+        SELECT m.id, m.created_ms, m.sender_member_id, m.kind, m.reply_to,
+               sender.role AS sender_role, recipient.role AS recipient_role,
+               rc.msg_id AS acked
+        FROM messages m
+        LEFT JOIN members sender ON sender.id = m.sender_member_id
+        LEFT JOIN recipients r ON r.msg_id = m.id
+        LEFT JOIN members recipient ON recipient.id = r.member_id
+        LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
+        ORDER BY m.id, r.member_id
+        """
     ):
         msg_id = int(row["id"])
-        sender_id = row["sender_member_id"]
-        sender = messaging.SYSTEM if sender_id is None else roles[int(sender_id)]
-        reply_to = int(row["reply_to"]) if row["reply_to"] is not None else None
-        out.append(
-            {
+        if not out or out[-1]["msg_id"] != msg_id:
+            out.append({
                 "msg_id": msg_id,
                 "created_at": clockmod.iso(int(row["created_ms"])),
-                "sender": sender,
+                "sender": messaging.SYSTEM if row["sender_member_id"] is None else str(row["sender_role"]),
                 "kind": str(row["kind"]),
-                "reply_to": reply_to,
-                "recipients": recipients_by_msg.get(msg_id, []),
-                "pending": pending_by_msg.get(msg_id, []),
-            }
-        )
+                "reply_to": int(row["reply_to"]) if row["reply_to"] is not None else None,
+                "recipients": [],
+                "pending": [],
+            })
+        if row["recipient_role"] is not None:
+            role = str(row["recipient_role"])
+            out[-1]["recipients"].append(role)
+            if row["acked"] is None:
+                out[-1]["pending"].append(role)
     return {"events": out}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import urllib.parse
 import urllib.request
@@ -11,6 +12,8 @@ from typing import Any
 
 from agenthex import platform
 from agenthex.clock import ManualClock
+from agenthex.rules import owner
+from agenthex.store import Store
 from tests.conftest import Bus, add_member
 
 
@@ -136,3 +139,32 @@ def test_timeline_endpoint_is_readonly_and_never_settles(bus: Bus, clock: Manual
         thread.join(timeout=5)
 
     assert _store_files(bus.dir) == before
+
+
+def test_timeline_stays_consistent_when_a_member_joins_during_the_read(bus: Bus) -> None:
+    """A concurrent admission and message must not leave the timeline with unknown roles."""
+    add_member(bus, "alice")
+    joined = False
+
+    with Store.open(bus.dir, readonly=True) as store:
+        def admit_during_read(action, table, column, database, trigger):
+            nonlocal joined
+            if action == sqlite3.SQLITE_READ and table == "recipients" and not joined:
+                joined = True
+                add_member(bus, "bob")
+                bus.send("bob", "alice", "A concurrent message", kind="report")
+            return sqlite3.SQLITE_OK
+
+        store.conn.set_authorizer(admit_during_read)
+        try:
+            result = owner.timeline(store, store.now)
+        finally:
+            store.conn.set_authorizer(None)
+
+    assert joined
+    for event in result["events"]:
+        assert event["sender"] in {"alice", "bob", "System"}
+        assert set(event["recipients"]) <= {"alice", "bob"}
+    # The next snapshot must include the fully admitted member's message.
+    with Store.open(bus.dir, readonly=True) as store:
+        assert any(event["sender"] == "bob" for event in owner.timeline(store, store.now)["events"])

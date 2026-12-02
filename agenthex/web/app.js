@@ -153,7 +153,8 @@
   }
 
   function show(node, visible) {
-    node.hidden = !visible;
+    // SVG elements do not reflect a `hidden` property like HTML elements do.
+    node.toggleAttribute("hidden", !visible);
   }
 
   function flag(node, name, on) {
@@ -2406,13 +2407,17 @@
     return { t0, t1: anchor, first, last };
   }
 
-  function syncCustomInputs(S, t0, t1) {
+  function syncCustomInputs(S, t0, t1, force = false) {
     const fromInput = $("#tl-from");
     const toInput = $("#tl-to");
     if (fromInput === null || toInput === null) return;
-    // Do not clobber an input the user is actively editing.
-    if (document.activeElement !== fromInput) fromInput.value = toLocalInputValue(t0);
-    if (document.activeElement !== toInput) toInput.value = toLocalInputValue(t1);
+    // Polls keep the applied range unchanged. Preserve both drafts even after
+    // focus moves between inputs; explicit range/scale actions replace them.
+    const inputs = S.tl.inputs;
+    if (!force && inputs && inputs.from === t0 && inputs.to === t1) return;
+    S.tl.inputs = { from: t0, to: t1 };
+    fromInput.value = toLocalInputValue(t0);
+    toInput.value = toLocalInputValue(t1);
   }
 
   function setTimelineScale(S, scale, customFrom, customTo) {
@@ -2429,7 +2434,7 @@
         S.tl.from = t0;
         S.tl.to = t1;
       }
-      syncCustomInputs(S, S.tl.from, S.tl.to);
+      syncCustomInputs(S, S.tl.from, S.tl.to, true);
     }
     saveTimelineResume(S);
     renderTimeline();
