@@ -926,6 +926,10 @@
       const val = t(el.getAttribute("data-i18n-title"));
       if (el.getAttribute("title") !== val) el.setAttribute("title", val);
     }
+    for (const el of root.querySelectorAll("[data-i18n-tip]")) {
+      const val = t(el.getAttribute("data-i18n-tip"));
+      if (el.getAttribute("data-tip") !== val) el.setAttribute("data-tip", val);
+    }
     for (const el of root.querySelectorAll("[data-i18n-placeholder]")) {
       const val = t(el.getAttribute("data-i18n-placeholder"));
       if (el.getAttribute("placeholder") !== val) el.setAttribute("placeholder", val);
