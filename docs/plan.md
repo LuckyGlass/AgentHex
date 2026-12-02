@@ -1018,7 +1018,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I64 | `log` with a limit keeps the newest messages, shown oldest first | 14.2 |
 | I65 | A command whose rule is not written answers `not_built`, in the contract's own form | 14.1 |
 | I66 | A look changes nothing, whether or not the platform is running: `status`, `log`, `config`, `metrics`, `wp show`, `wp list` and `lock list` are answered from a store opened so that it cannot write, and settle nothing. A `recv` and an applicant's `join --status` are looks on a stopped bus only | 6.2, 6.4 |
-| I67 | The platform's mark (and registry / timer mark) retries transient permission errors on both read and replace, and serializes in-process mark access: on Windows a file cannot be opened while being replaced or replaced while a reader holds it | 6.4 |
+| I67 | The platform's mark (and registry / timer mark) retries transient permission errors on both read and replace, and serializes in-process mark access: on Windows a file cannot be opened while being replaced or replaced while a reader holds it. A registry read that cannot decode UTF-8 still returns an empty snapshot without changing the file. | 6.4 |
 | I68 | The registry is changed under a lock, and never written over when it exists and cannot be read | 5.3 |
 | I69 | Destroying a bus moves its directory aside first, then takes it out of the registry, then removes what was moved aside; a failure between the steps leaves the bus where it was | 8.10 |
 | I70 | The platform keeps one connection for the page's requests and holds up to 128 connections waiting, where the library's five let connections be cut off before they were answered | 16.4 |

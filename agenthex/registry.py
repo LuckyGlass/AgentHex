@@ -56,7 +56,7 @@ def load() -> dict[str, Any]:
         except PermissionError:
             if attempt + 1 < IO_TRIES:
                 time.sleep(IO_WAIT_S)
-        except OSError:
+        except (OSError, UnicodeError):
             return {"buses": []}
     if text is None:
         return {"buses": []}

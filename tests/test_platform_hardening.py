@@ -304,6 +304,19 @@ def test_a_mark_that_is_no_object_or_names_nothing_is_no_mark(tmp_path: Path, mo
 # ---- the registry
 
 
+def test_a_registry_with_invalid_utf8_is_an_empty_read_without_changing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
+    path = registry.registry_path()
+    original = b'\xff'
+    path.write_bytes(original)
+
+    assert registry.load() == {"buses": []}
+    assert registry.snapshot() == []
+    assert path.read_bytes() == original
+
+
 def test_an_unreadable_registry_is_not_written_over(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
     for text in ("not json", '{"buses": "none"}', "[1, 2]"):
