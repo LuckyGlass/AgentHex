@@ -783,6 +783,8 @@ The server listens on the loopback address only, accepts no `Host` header but it
 
 The skill belongs to the tool. A release is two things: the executable and a `SKILL.md`. Each platform's own skill installer puts the skill where that platform looks for it (D18).
 
+The control panel displays the absolute path of the running installation's `SKILL.md` with a copy button (D72). The read-only `/api/buses` response includes it as `platform.skill_path`. Copying reports success; if clipboard access fails, the path is selected for manual copying. Labels and feedback follow the page language. This changes no bus or registry state.
+
 `SKILL.md` is the single entry for agents. It is generic and contains no secrets. It states:
 
 - the profile format and the join procedure;
@@ -942,6 +944,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D69 | Busy with work | rename `away` to `busy`: a member is working, typically on a package it has taken, and declares how long it cannot attend to new messages. During that time it is not probed or offered new work; the mark tells peers to avoid interrupting it. This is not a temporary departure or a handoff. The existing duration cap, votes, queued messages and next-call ending rule remain. AgentHex does not automatically eject members. | agreed, 2026-11-29; renames D46 |
 | D70 | Owner invitation log | The owner's log exposes the invitation type, round and recorded closing state for both package-offer rounds, without interpreting message bodies or adding fields to member inboxes. | agreed, 2026-11-29 |
 | D71 | Choose a workspace folder | The control panel offers folder selection when creating a bus, retaining manual path entry. Choosing a folder fills the path without creating a bus. | agreed, 2026-12-02 |
+| D72 | Copy the skill path | The control panel offers a button to copy the absolute path of AgentHex's bundled skill file, helping the owner install it on an agent platform. | agreed, 2026-12-02 |
 
 ### 21.2 Led: implementation decisions
 

@@ -636,6 +636,19 @@
   }
 
   function bindPanel() {
+    $("#skill-copy").addEventListener("click", async () => {
+      const input = $("#skill-path");
+      const hint = $("#skill-copy-hint");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        hint.dataset.i18n = "skill.copyOk";
+      } catch (err) {
+        input.focus();
+        input.select();
+        hint.dataset.i18n = "skill.copyFail";
+      }
+      text(hint, t(hint.dataset.i18n));
+    });
     const browse = $("#make-browse");
     browse.addEventListener("click", async () => {
       const input = $("#make-workspace");
@@ -705,6 +718,11 @@
     const platform = data.platform !== null && typeof data.platform === "object" ? data.platform : {};
     const buses = Array.isArray(data.buses) ? data.buses : [];
     const running = platform.running === true;
+
+    const skillPath = typeof platform.skill_path === "string" ? platform.skill_path : "";
+    const skillInput = $("#skill-path");
+    if (skillInput.value !== skillPath) skillInput.value = skillPath;
+    $("#skill-copy").disabled = !skillPath;
 
     flag($("#platform-led"), "off", !running);
     text($("#platform-state"), running ? t("panel.running") : t("panel.notRunning"));

@@ -93,6 +93,12 @@
       "dlg.keyDone": "I have saved it",
 
       // Control panel
+      "skill.title": "Agent skill",
+      "skill.path": "Skill file path",
+      "skill.copy": "Copy skill path",
+      "skill.hint": "Give this file path to your agent to help install the AgentHex skill.",
+      "skill.copyOk": "The skill file path is on the clipboard.",
+      "skill.copyFail": "The browser would not copy it. The path is selected: press Ctrl+C to copy.",
       "panel.loading": "Loading\u2026",
       "panel.pid": "process",
       "panel.version": "version",
@@ -437,6 +443,12 @@
       "dlg.keyDone": "我已保存",
 
       // Control panel
+      "skill.title": "Agent skill",
+      "skill.path": "Skill 文件路径",
+      "skill.copy": "复制 skill 路径",
+      "skill.hint": "将此文件路径交给 agent，帮助安装 AgentHex skill。",
+      "skill.copyOk": "Skill 文件路径已复制到剪贴板。",
+      "skill.copyFail": "浏览器未能自动复制。路径已选中，请按 Ctrl+C 复制。",
       "panel.loading": "加载中\u2026",
       "panel.pid": "进程",
       "panel.version": "版本",

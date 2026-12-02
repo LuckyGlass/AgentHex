@@ -156,6 +156,7 @@ def test_with_no_mark_the_platform_says_it_is_not_running(clock: ManualClock) ->
         "pid": os.getpid(),
         "beat": None,
         "version": __version__,
+        "skill_path": str(Path(__file__).resolve().parent.parent / "agenthex" / "SKILL.md"),
     }
 
 
@@ -542,7 +543,13 @@ def test_the_control_panel_answers_every_bus_with_its_state_and_how_many_are_on_
     out = site.get("/api/buses").data
 
     assert out["ok"] is True
-    assert out["platform"] == {"running": False, "pid": os.getpid(), "beat": None, "version": __version__}
+    skill_path = Path(out["platform"]["skill_path"])
+    assert skill_path.is_absolute()
+    assert skill_path.read_text(encoding="utf-8").startswith("---\nname: agenthex\n")
+    assert out["platform"] == {
+        "running": False, "pid": os.getpid(), "beat": None, "version": __version__,
+        "skill_path": str(Path(__file__).resolve().parent.parent / "agenthex" / "SKILL.md"),
+    }
     assert [
         (b["workspace"], b["bus_dir"], b["state"], b["members"], b["present"], b["unreachable"])
         for b in out["buses"]

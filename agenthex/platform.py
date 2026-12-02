@@ -508,6 +508,7 @@ class Platform:
                 "pid": os.getpid(),
                 "beat": mark.get("beat"),
                 "version": __version__,
+                "skill_path": str(Path(__file__).resolve().with_name("SKILL.md")),
             },
             "buses": [_bus_view(entry) for entry in registry.snapshot()],
         }
