@@ -25,6 +25,9 @@ REGISTRY_FILE = "registry.json"
 MARK_FILE = "platform.json"
 # How long a writer waits for the one before it to let the registry go.
 LOCK_WAIT_S = 3.0
+# How often, and with what pause, the registry is read or replaced again while contended on Windows.
+IO_TRIES = 12
+IO_WAIT_S = 0.01
 
 
 def home() -> Path:
@@ -43,9 +46,23 @@ def mark_path() -> Path:
 
 def load() -> dict[str, Any]:
     """What the registry holds. A registry that cannot be read is an empty one."""
+    text: str | None = None
+    for attempt in range(IO_TRIES):
+        try:
+            text = registry_path().read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return {"buses": []}
+        except PermissionError:
+            if attempt + 1 < IO_TRIES:
+                time.sleep(IO_WAIT_S)
+        except (OSError, UnicodeError):
+            return {"buses": []}
+    if text is None:
+        return {"buses": []}
     try:
-        data = json.loads(registry_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         return {"buses": []}
     if not isinstance(data, dict) or not isinstance(data.get("buses"), list):
         return {"buses": []}
@@ -55,9 +72,28 @@ def load() -> dict[str, Any]:
 def save(registry: dict[str, Any]) -> None:
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    replaced = False
+    last: PermissionError | None = None
+    try:
+        tmp.write_text(json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8")
+        for attempt in range(IO_TRIES):
+            try:
+                os.replace(tmp, path)
+                replaced = True
+                return
+            except PermissionError as exc:
+                last = exc
+                if attempt + 1 < IO_TRIES:
+                    time.sleep(IO_WAIT_S)
+    finally:
+        if not replaced:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    assert last is not None
+    raise last
 
 
 def _load_to_write() -> dict[str, Any]:

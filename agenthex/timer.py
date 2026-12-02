@@ -31,6 +31,8 @@ MARK = "timer.json"
 DEFAULT_INTERVAL_S = 1.0
 # A beat older than this means the process that wrote it is gone, whatever its id.
 STALE_S = 5.0
+MARK_IO_TRIES = 12
+MARK_IO_WAIT_S = 0.01
 
 
 def mark_path(bus_dir: Path | str) -> Path:
@@ -38,20 +40,47 @@ def mark_path(bus_dir: Path | str) -> Path:
 
 
 def read_mark(bus_dir: Path | str) -> dict[str, object] | None:
-    try:
-        return json.loads(mark_path(bus_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    path = mark_path(bus_dir)
+    for attempt in range(MARK_IO_TRIES):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt + 1 < MARK_IO_TRIES:
+                time.sleep(MARK_IO_WAIT_S)
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def write_mark(bus_dir: Path | str) -> None:
     mark = mark_path(bus_dir)
-    tmp = mark.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps({"pid": os.getpid(), "beat": time.time(), "interval_s": DEFAULT_INTERVAL_S}),
-        encoding="utf-8",
-    )
-    os.replace(tmp, mark)
+    tmp = mark.with_suffix(f".{os.getpid()}.tmp")
+    replaced = False
+    last: PermissionError | None = None
+    try:
+        tmp.write_text(
+            json.dumps({"pid": os.getpid(), "beat": time.time(), "interval_s": DEFAULT_INTERVAL_S}),
+            encoding="utf-8",
+        )
+        for attempt in range(MARK_IO_TRIES):
+            try:
+                os.replace(tmp, mark)
+                replaced = True
+                return
+            except PermissionError as exc:
+                last = exc
+                if attempt + 1 < MARK_IO_TRIES:
+                    time.sleep(MARK_IO_WAIT_S)
+    finally:
+        if not replaced:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    assert last is not None
+    raise last
 
 
 def clear_mark(bus_dir: Path | str) -> None:
