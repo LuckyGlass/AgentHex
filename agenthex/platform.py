@@ -45,9 +45,12 @@ HOST = "127.0.0.1"
 INTERVAL_S = 1.0
 # A beat older than this means the process that wrote it is gone, whatever its id.
 STALE_S = 5.0
-# How often, and with what pause, the mark is read again while it is being replaced.
+# How often, and with what pause, the mark is read or written again while contended on Windows.
 MARK_READ_TRIES = 12
 MARK_READ_WAIT_S = 0.004
+MARK_WRITE_TRIES = 20
+MARK_WRITE_WAIT_S = 0.01
+_MARK_LOCK = threading.Lock()
 # The most a request to the pages may carry, and the most that is read of one refused.
 BODY_MAX = 64 * 1024
 UNREAD_MAX = 1024 * 1024
@@ -80,7 +83,8 @@ def _mark_text() -> str | None:
     """
     for attempt in range(MARK_READ_TRIES):
         try:
-            return registry.mark_path().read_text(encoding="utf-8")
+            with _MARK_LOCK:
+                return registry.mark_path().read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
         except OSError:
@@ -89,13 +93,10 @@ def _mark_text() -> str | None:
     return None
 
 
-def is_running(*, at_s: float | None = None) -> bool:
-    """Whether the platform is running, by its mark. Sound, and not more: two
-    platforms cannot share the port, so there is never a second one to mistake. A mark
-    that cannot be read, or that names no beat or no process, is no mark."""
+def _mark_is_running(mark: dict[str, Any] | None, *, at_s: float | None = None) -> bool:
+    if not mark:
+        return False
     try:
-        text = _mark_text()
-        mark = {} if text is None else json.loads(text)
         beat = float(mark["beat"])
         pid = int(mark["pid"])
     except (ValueError, KeyError, TypeError):
@@ -107,15 +108,40 @@ def is_running(*, at_s: float | None = None) -> bool:
     return process.is_alive(pid)
 
 
+def is_running(*, at_s: float | None = None) -> bool:
+    """Whether the platform is running, by its mark. Sound, and not more: two
+    platforms cannot share the port, so there is never a second one to mistake. A mark
+    that cannot be read, or that names no beat or no process, is no mark."""
+    return _mark_is_running(read_mark(), at_s=at_s)
+
+
 def write_mark(port: int | None = None) -> None:
     path = registry.mark_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps({"pid": os.getpid(), "beat": time.time(), "port": port, "version": __version__}),
-        encoding="utf-8",
-    )
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    payload = json.dumps({"pid": os.getpid(), "beat": time.time(), "port": port, "version": __version__})
+    replaced = False
+    last: PermissionError | None = None
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        for attempt in range(MARK_WRITE_TRIES):
+            try:
+                with _MARK_LOCK:
+                    os.replace(tmp, path)
+                replaced = True
+                return
+            except PermissionError as exc:
+                last = exc
+                if attempt + 1 < MARK_WRITE_TRIES:
+                    time.sleep(MARK_WRITE_WAIT_S)
+    finally:
+        if not replaced:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    assert last is not None
+    raise last
 
 
 def read_mark() -> dict[str, Any] | None:
@@ -500,13 +526,13 @@ class Platform:
         self._folder_picker_lock = threading.Lock()
 
     def buses(self) -> dict[str, Any]:
-        mark = read_mark() or {}
+        mark = read_mark()
         return {
             "ok": True,
             "platform": {
-                "running": is_running(),
+                "running": _mark_is_running(mark),
                 "pid": os.getpid(),
-                "beat": mark.get("beat"),
+                "beat": mark.get("beat") if mark else None,
                 "version": __version__,
                 "skill_path": str(Path(__file__).resolve().with_name("SKILL.md")),
             },

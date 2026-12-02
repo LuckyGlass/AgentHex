@@ -207,6 +207,90 @@ def test_the_mark_is_read_again_while_the_platform_replaces_it(monkeypatch: pyte
     platform.clear_mark()
 
 
+def test_the_mark_is_written_again_when_a_reader_holds_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
+    monkeypatch.setattr(platform, "MARK_WRITE_WAIT_S", 0.001)
+    real_replace = platform.os.replace
+    calls = 0
+
+    def held_briefly(src: Any, dst: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(platform.os, "replace", held_briefly)
+    platform.write_mark(port=4321)
+
+    assert calls == 4
+    mark = platform.read_mark()
+    assert mark is not None and mark["port"] == 4321
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_a_mark_write_that_never_gets_through_cleans_up_its_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
+    monkeypatch.setattr(platform, "MARK_WRITE_TRIES", 3)
+    monkeypatch.setattr(platform, "MARK_WRITE_WAIT_S", 0.001)
+    calls = 0
+
+    def always_held(src: Any, dst: Any) -> None:
+        nonlocal calls
+        calls += 1
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(platform.os, "replace", always_held)
+    with pytest.raises(PermissionError):
+        platform.write_mark(port=4321)
+
+    assert calls == 3
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_the_mark_survives_concurrent_reads_and_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process readers and an external-style reader opening the file directly must not break writes."""
+    monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
+    platform.write_mark(port=4321)
+    stop = threading.Event()
+    errors: list[Exception] = []
+
+    def external_reader() -> None:
+        path = registry.mark_path()
+        while not stop.is_set():
+            try:
+                path.read_text(encoding="utf-8")
+            except OSError:
+                pass
+
+    def platform_reader() -> None:
+        while not stop.is_set():
+            try:
+                assert platform.is_running() is True
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+                return
+
+    readers = [
+        threading.Thread(target=external_reader, daemon=True),
+        threading.Thread(target=platform_reader, daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        for _ in range(100):
+            platform.write_mark(port=4321)
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join(timeout=5)
+
+    assert errors == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
 def test_a_mark_that_is_no_object_or_names_nothing_is_no_mark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(registry.ENV_HOME, str(tmp_path))
     for text in ("[]", "null", "{", '{"beat": "soon"}', '{"pid": 1}'):
