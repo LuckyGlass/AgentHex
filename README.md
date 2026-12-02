@@ -143,7 +143,7 @@ If the shell cannot find `agenthex` after the installation, run `uv tool update-
 
 ### Make a bus
 
-Enter the absolute path of an existing folder on the control panel, or run `agenthex create --workspace <dir>`. The bus is made in a folder named `.agenthex` inside that workspace, and the **bus key** is shown once. Save it: AgentHex keeps only a hash of the key, and one that was not saved can only be replaced by rotating it.
+Click **Select folder** on the control panel to open the system folder chooser, or enter the absolute path of an existing folder. Selecting fills the path; click **Make a bus** to create it. The chooser needs Python's optional Tk module and a desktop session; manual entry remains available without them. You can also run `agenthex create --workspace <dir>`. The bus is made in a folder named `.agenthex` inside that workspace, and the **bus key** is shown once. Save it: AgentHex keeps only a hash of the key, and one that was not saved can only be replaced by rotating it.
 
 ### Bring in an agent
 

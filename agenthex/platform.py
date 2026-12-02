@@ -23,6 +23,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -51,6 +52,7 @@ MARK_READ_WAIT_S = 0.004
 BODY_MAX = 64 * 1024
 UNREAD_MAX = 1024 * 1024
 TOKEN_HEADER = "X-AgentHex-Token"
+FOLDER_PICKER_TIMEOUT_S = 300
 # Nothing on the page comes from elsewhere, runs inline, or is styled inline.
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -445,6 +447,8 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if url.path == "/api/buses":
                 self._reply(self.platform.make_bus(str(body.get("workspace") or "")))
+            elif url.path == "/api/workspaces/pick":
+                self._reply(self.platform.pick_workspace(body.get("path", ""), body.get("language", "en")))
             elif url.path == "/api/buses/destroy":
                 self._reply({"ok": True, **self.platform.destroy(str(body.get("workspace") or ""), confirm=body.get("confirm") is True)})
             elif url.path == "/api/bus/command":
@@ -493,6 +497,7 @@ class Platform:
     def __init__(self, *, clock: Clock | None = None, token: str | None = None) -> None:
         self.clock = clock or SystemClock()
         self.token = token or secrets.token_hex(16)
+        self._folder_picker_lock = threading.Lock()
 
     def buses(self) -> dict[str, Any]:
         mark = read_mark() or {}
@@ -565,6 +570,36 @@ class Platform:
         if not workspace.strip():
             raise HexError("no_workspace", "Give the path of the workspace to make the bus in.")
         return {"ok": True, **make_bus(workspace.strip(), clock=self.clock)}
+
+    def pick_workspace(self, path: str, language: str) -> dict[str, Any]:
+        """Open a native chooser without blocking the clock or other page requests."""
+        if not isinstance(path, str) or language not in ("en", "zh"):
+            raise HexError("bad_arguments", "Give a folder path and a supported page language.")
+        if not self._folder_picker_lock.acquire(blocking=False):
+            raise HexError("folder_picker_busy", "A folder chooser is already open on this machine.")
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "agenthex.folder_picker", path, language],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+                timeout=FOLDER_PICKER_TIMEOUT_S,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            data = json.loads(result.stdout)
+            if not isinstance(data, dict) or data.get("ok") is not True:
+                raise ValueError("No folder chooser is available")
+            selected = data.get("path")
+            if selected is not None and (not isinstance(selected, str) or not Path(selected).is_absolute() or not Path(selected).is_dir()):
+                raise ValueError("The selected folder is unavailable")
+            return {"ok": True, "path": selected}
+        except subprocess.TimeoutExpired as exc:
+            raise HexError("folder_picker_timeout", "The folder chooser timed out. Try again or enter a path.") from exc
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise HexError("folder_picker_unavailable", "The system folder chooser is unavailable. Enter the workspace path instead.") from exc
+        finally:
+            self._folder_picker_lock.release()
 
     def destroy(self, workspace: str, *, confirm: bool) -> dict[str, Any]:
         return destroy(workspace, confirm=confirm)

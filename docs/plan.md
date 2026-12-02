@@ -110,7 +110,7 @@ The contract for members does not change with this. A member knows one bus, thro
 
 ### 5.2 Where a bus lives
 
-A bus lives in a directory of its own under a workspace, `.agenthex/` (P02). It is never made apart from a workspace, because its locks take their paths from the workspace's root. The owner gives the path of the workspace on the control panel, or picks it from the places the registry already knows (D62).
+A bus lives in a directory of its own under a workspace, `.agenthex/` (P02). It is never made apart from a workspace, because its locks take their paths from the workspace's root. The owner gives the path of the workspace on the control panel, selects an existing folder with its folder picker, or picks it from the places the registry already knows (D62, D71). Selecting a folder fills the path field; creating the bus remains a separate action.
 
 A workspace holds at most one bus, open or closed. A second one is refused with the reason; the first has to be destroyed first (D64).
 
@@ -768,6 +768,7 @@ The pages are one page served by the platform, with two routes on the hash: `#/`
 | --- | --- |
 | `GET /api/buses` | the platform, running or not, and every bus with its state and member counts |
 | `POST /api/buses` | makes a bus in a workspace; answers the key once |
+| `POST /api/workspaces/pick` | opens the system folder chooser on this machine and returns an absolute path, or null on cancellation; requires the page token and creates no bus |
 | `POST /api/buses/destroy` | destroys a closed bus, with the second confirmation |
 | `GET /api/bus/status?w=` | what `status` shows, with the settings, the packages and the locks |
 | `GET /api/bus/log?w=` | the log, as the `log` command gives it; `msg_id=<id>` asks for one message |
@@ -940,6 +941,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D68 | Time while stopped | it runs: deadlines are absolute, and when AgentHex starts again the first settling settles whatever ran out meanwhile | agreed |
 | D69 | Busy with work | rename `away` to `busy`: a member is working, typically on a package it has taken, and declares how long it cannot attend to new messages. During that time it is not probed or offered new work; the mark tells peers to avoid interrupting it. This is not a temporary departure or a handoff. The existing duration cap, votes, queued messages and next-call ending rule remain. AgentHex does not automatically eject members. | agreed, 2026-11-29; renames D46 |
 | D70 | Owner invitation log | The owner's log exposes the invitation type, round and recorded closing state for both package-offer rounds, without interpreting message bodies or adding fields to member inboxes. | agreed, 2026-11-29 |
+| D71 | Choose a workspace folder | The control panel offers folder selection when creating a bus, retaining manual path entry. Choosing a folder fills the path without creating a bus. | agreed, 2026-12-02 |
 
 ### 21.2 Led: implementation decisions
 
@@ -1028,6 +1030,8 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I79 | The message log keeps one row for every message that is loaded, whether or not the filters show it: a filter hides rows and shows them again instead of taking them out and making them once more, and the search is applied when the typing pauses (120 ms), so that no keystroke waits for a layout of the table. A hidden row is brought up to date when it is shown again, and not at every answer. The timeline is drawn when the messages, the members or the open message change, and not when a filter changes. | 16.2 |
 | I80 | Package invitation entries in CLI `log` and the panel log API add `offer: {type, round, state, closed_at}` only when stored message data identifies an offer round. Types are `requester`/`system`, rounds 1/2, states `open`/`closed`, and `closed_at` is UTC ISO 8601 or null. The view projects existing `offer_round` and `closed_ms` without migrations, writes, body inference, or changes to `recv`. Closure describes this message's round rather than the package's current state, including after a package is reopened. Other internal message data remains private. | 11.5, 14.2, 16.2 |
 | I81 | The web workbench supports live switching between English and Simplified Chinese (`EN` / `中文`) in the top bar, persisted in browser `localStorage` under `agenthex.lang` (defaulting to the browser locale when unset). Localization lives in `agenthex/web/i18n.js` with no external dependencies, inline scripts or server writes; bus data, CLI identifiers and setting keys remain untouched. | 16.1, 16.2, 16.4 |
+| I82 | The folder picker uses `tkinter.filedialog.askdirectory` to open the system chooser, in a separate process so the platform's clock and HTTP requests continue. The token-protected endpoint accepts the current path and page language; an invalid starting path falls back to the user's home. Only one chooser may be open per platform. Cancellation leaves the path unchanged; an unavailable toolkit or desktop produces an error with manual entry still available. The chooser waits at most five minutes, without changing a workspace or the registry. Python checkouts need the optional Tk module for this convenience; S4 must bundle it and support the chooser entry point in the executable. | 5.2, 16.4, 18.2 |
+| I83 | On Windows, the folder chooser process enables Per Monitor v2 DPI awareness before importing Tk or creating any window, so Windows renders its system dialog at the display's DPI instead of stretching a 96-DPI bitmap. Older Windows versions fall back to per-monitor awareness, then system awareness when the newer APIs are absent. An awareness already established by the executable is retained. S4 should declare PerMonitorV2 in the executable manifest. | 16.4, 18.2 |
 
 ### 21.3 Open until the pilot
 
