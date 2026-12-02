@@ -731,6 +731,8 @@ The predecessor's monitor and panel carry over (see [the design record](design-c
 - Warnings issued.
 - The settings.
 
+A card's heading carries its title, its count and, where the card has a note on how it is to be read, an info button at its end. The note is shown while that button is pointed at or focused, and the heading itself stays short (D73, I84).
+
 The page keeps the predecessor's rules: all text is inserted as text and never as markup, one node per message, member and lock updated in place, and no request to any other origin.
 
 ### 16.3 Metrics and advice
@@ -945,6 +947,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D70 | Owner invitation log | The owner's log exposes the invitation type, round and recorded closing state for both package-offer rounds, without interpreting message bodies or adding fields to member inboxes. | agreed, 2026-11-29 |
 | D71 | Choose a workspace folder | The control panel offers folder selection when creating a bus, retaining manual path entry. Choosing a folder fills the path without creating a bus. | agreed, 2026-12-02 |
 | D72 | Copy the skill path | The control panel offers a button to copy the absolute path of AgentHex's bundled skill file, helping the owner install it on an agent platform. | agreed, 2026-12-02 |
+| D73 | A card's note behind an info button | The note on how a card is read, such as the timeline's, is not written out in the card's heading: written out, the notes crowded the page. Each sits behind an info button at the end of its heading and is shown when the owner points at the button. | agreed, 2026-12-02 |
 
 ### 21.2 Led: implementation decisions
 
@@ -1035,6 +1038,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I81 | The web workbench supports live switching between English and Simplified Chinese (`EN` / `中文`) in the top bar, persisted in browser `localStorage` under `agenthex.lang` (defaulting to the browser locale when unset). Localization lives in `agenthex/web/i18n.js` with no external dependencies, inline scripts or server writes; bus data, CLI identifiers and setting keys remain untouched. | 16.1, 16.2, 16.4 |
 | I82 | The folder picker uses `tkinter.filedialog.askdirectory` to open the system chooser, in a separate process so the platform's clock and HTTP requests continue. The token-protected endpoint accepts the current path and page language; an invalid starting path falls back to the user's home. Only one chooser may be open per platform. Cancellation leaves the path unchanged; an unavailable toolkit or desktop produces an error with manual entry still available. The chooser waits at most five minutes, without changing a workspace or the registry. Python checkouts need the optional Tk module for this convenience; S4 must bundle it and support the chooser entry point in the executable. | 5.2, 16.4, 18.2 |
 | I83 | On Windows, the folder chooser process enables Per Monitor v2 DPI awareness before importing Tk or creating any window, so Windows renders its system dialog at the display's DPI instead of stretching a 96-DPI bitmap. Older Windows versions fall back to per-monitor awareness, then system awareness when the newer APIs are absent. An awareness already established by the executable is retained. S4 should declare PerMonitorV2 in the executable manifest. | 16.4, 18.2 |
+| I84 | An info button is the last thing in a heading, after the count. Its note is a bubble drawn by the page's own styles under the button, shown while the button is hovered or has the keyboard focus; the note is also the button's name for assistive technology and follows the page's language (I81). A helper read before anything is typed, such as the control panel's notes under its form, stays written where it is. | 16.2, 16.4 |
 
 ### 21.3 Open until the pilot
 

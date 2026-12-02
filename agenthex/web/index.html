@@ -182,23 +182,24 @@
     <div class="stat" id="stat-warnings"><span class="k" data-i18n="bus.sumWarnings">Warnings issued</span><span class="v" id="sum-warnings">&ndash;</span></div>
   </div>
 
+  <!-- A card's note sits behind its info button, shown while that is pointed at or focused (D73). -->
   <div class="grid">
     <div class="col">
       <section class="card" id="roster-card">
-        <h2><span data-i18n="roster.title">Roster</span> <span class="count" id="roster-count">0</span><span class="hint" data-i18n="roster.hint">quiet: how long since the member was last seen, against the interval it declared</span></h2>
+        <h2><span data-i18n="roster.title">Roster</span> <span class="count" id="roster-count">0</span><button type="button" class="info" aria-label="quiet: how long since the member was last seen, against the interval it declared" data-i18n-aria-label="roster.hint" data-i18n-tip="roster.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div id="roster"></div>
         <div class="empty" id="roster-empty" data-i18n="panel.loading">Loading&hellip;</div>
       </section>
 
       <section class="card" id="timeline-card">
-        <h2><span data-i18n="tl.title">Timeline</span> <span class="count" id="timeline-count">0</span><span class="hint" data-i18n="tl.hint">one lane per sender &middot; a hollow dot still has a recipient that has not acknowledged</span></h2>
+        <h2><span data-i18n="tl.title">Timeline</span> <span class="count" id="timeline-count">0</span><button type="button" class="info" aria-label="one lane per sender &middot; a hollow dot still has a recipient that has not acknowledged" data-i18n-aria-label="tl.hint" data-i18n-tip="tl.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div class="tl-legend" id="timeline-legend" hidden></div>
         <div class="tl-wrap" id="timeline"></div>
         <div class="empty" id="timeline-empty" data-i18n="panel.loading">Loading&hellip;</div>
       </section>
 
       <section class="card" id="packages-card">
-        <h2><span data-i18n="pkg.title">Packages</span> <span class="count" id="packages-count">0</span><span class="hint" data-i18n="pkg.hint">work to be handed over &middot; taken by a member's own call, never imposed</span></h2>
+        <h2><span data-i18n="pkg.title">Packages</span> <span class="count" id="packages-count">0</span><button type="button" class="info" aria-label="work to be handed over &middot; taken by a member's own call, never imposed" data-i18n-aria-label="pkg.hint" data-i18n-tip="pkg.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div class="split">
           <div class="pkg-side">
             <div class="empty" id="packages-empty" data-i18n="panel.loading">Loading&hellip;</div>
@@ -214,7 +215,7 @@
             </div>
           </div>
           <div class="locks">
-            <div class="locks-h"><span data-i18n="locks.title">Locks</span> <span class="count" id="locks-count">0</span><span class="hint" data-i18n="locks.hint">cooperative records: they stop nobody</span></div>
+            <div class="locks-h"><span data-i18n="locks.title">Locks</span> <span class="count" id="locks-count">0</span><button type="button" class="info" aria-label="cooperative records: they stop nobody" data-i18n-aria-label="locks.hint" data-i18n-tip="locks.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
             <div id="locks"></div>
             <div class="empty" id="locks-empty" data-i18n="panel.loading">Loading&hellip;</div>
           </div>
@@ -222,7 +223,7 @@
       </section>
 
       <section class="card" id="log-card">
-        <h2><span data-i18n="log.title">Message log</span> <span class="count" id="log-count">0</span><span class="hint" data-i18n="log.hint">filled mark: acknowledged &middot; hollow: not yet &middot; click a message to read its thread</span></h2>
+        <h2><span data-i18n="log.title">Message log</span> <span class="count" id="log-count">0</span><button type="button" class="info" aria-label="filled mark: acknowledged &middot; hollow: not yet &middot; click a message to read its thread" data-i18n-aria-label="log.hint" data-i18n-tip="log.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div class="filters">
           <select id="f-role" class="mono" aria-label="Filter by role" data-i18n-aria-label="log.filterRole"></select>
           <select id="f-kind" class="mono" aria-label="Filter by kind" data-i18n-aria-label="log.filterKind"></select>
@@ -263,7 +264,7 @@
       </section>
 
       <section class="card">
-        <h2><span data-i18n="warn.title">Warnings</span> <span class="count" id="warnings-count">0</span><span class="hint" data-i18n="warn.hint">issued by the System, each once</span></h2>
+        <h2><span data-i18n="warn.title">Warnings</span> <span class="count" id="warnings-count">0</span><button type="button" class="info" aria-label="issued by the System, each once" data-i18n-aria-label="warn.hint" data-i18n-tip="warn.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div id="warnings"></div>
         <div class="empty" id="warnings-empty" data-i18n="panel.loading">Loading&hellip;</div>
         <div class="empty" id="warnings-more" hidden></div>
@@ -288,7 +289,7 @@
       </section>
 
       <section class="card">
-        <h2><span data-i18n="set.title">Settings</span> <span class="hint" data-i18n="set.hint">a change is announced to every member</span></h2>
+        <h2><span data-i18n="set.title">Settings</span> <button type="button" class="info" aria-label="a change is announced to every member" data-i18n-aria-label="set.hint" data-i18n-tip="set.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
         <div id="settings"></div>
       </section>
     </div>

@@ -49,6 +49,26 @@ def test_every_referenced_i18n_key_exists_in_both_locales() -> None:
     assert not missing_zh, f"missing from zh: {missing_zh}"
 
 
+def test_a_cards_note_sits_behind_its_info_button() -> None:
+    """D73: a heading does not spell out its note. The info button shows it, and is named by it."""
+    html_src = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    i18n_src = (WEB_DIR / "i18n.js").read_text(encoding="utf-8")
+
+    for line in html_src.splitlines():
+        assert not (line.lstrip().startswith("<h2") and 'class="hint"' in line), line.strip()
+    assert '"[data-i18n-tip]"' in i18n_src, "the page no longer translates a note"
+
+    info = [tag for tag in re.findall(r"<button\b[^>]*>", html_src) if 'class="info"' in tag]
+    assert info, "expected a card to have an info button"
+    for tag in info:
+        note = re.search(r'\bdata-i18n-tip="([^"]+)"', tag)
+        name = re.search(r'\bdata-i18n-aria-label="([^"]+)"', tag)
+        assert 'type="button"' in tag, tag
+        # A button that shows a note and is not named by it is a button without a name.
+        assert note is not None and name is not None, tag
+        assert note.group(1) == name.group(1), tag
+
+
 def test_real_web_assets_including_i18n_are_served(clock) -> None:
     server = platform.Server(("127.0.0.1", 0), platform.Handler)
     plat = platform.Platform(clock=clock, token="test-token")

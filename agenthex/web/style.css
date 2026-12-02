@@ -352,10 +352,30 @@ code {
   padding: 0 8px; border: 1px solid var(--line-2); border-radius: 999px;
   background: rgba(148, 163, 196, .08);
 }
-.card > h2 .hint {
-  flex: 1 1 auto; min-width: 0; margin-left: auto;
-  font-size: 11.5px; font-weight: 400; color: var(--dim); text-align: right;
+/* An info button ends a heading that has a note on how its card is read. The note is the tooltip,
+   shown while the button is pointed at or focused, so the heading itself stays short (D73).
+   It is drawn here from `data-tip` and set as the button's name as well (I84). */
+.info {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 22px; height: 22px; margin-left: auto; padding: 0;
+  border: 1px solid transparent; border-radius: 50%;
+  background: none; color: var(--dim);
+  transition: color .14s ease, background .14s ease, border-color .14s ease;
 }
+.info svg { display: block; width: 15px; height: 15px; }
+.info:hover, .info:focus { color: var(--text-2); background: var(--card-3); border-color: var(--line-3); }
+.info::after {
+  content: attr(data-tip);
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 10;
+  width: max-content; max-width: min(300px, calc(100vw - 96px));
+  padding: 8px 11px; border: 1px solid var(--line-3); border-radius: var(--r-s);
+  background: var(--card-2); box-shadow: var(--shadow-up);
+  color: var(--text-2); font-size: 12px; font-weight: 400; line-height: 1.5; letter-spacing: 0;
+  text-align: left; text-transform: none; white-space: normal;
+  opacity: 0; visibility: hidden; transform: translateY(-3px);
+  transition: opacity .14s ease, transform .14s ease, visibility .14s;
+}
+.info:hover::after, .info:focus::after { opacity: 1; visibility: visible; transform: none; }
 
 /* ---------- figures and advice ---------- */
 
@@ -1201,7 +1221,6 @@ table.pkg td.delivery { white-space: normal; }
   font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; font-weight: 600;
   background: rgba(7, 9, 14, .26);
 }
-.locks-h .hint { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11.5px; }
 #locks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 1px; background: var(--line); }
 .lock {
   display: flex; align-items: center; gap: 10px;
