@@ -193,3 +193,50 @@ def log(
         view["outcome"] = row["outcome"]
         out.append(view)
     return {"messages": out}
+
+
+def timeline(store: Store, now: int) -> dict[str, Any]:
+    """Minimal message events for the panel's timeline (D74, I85). It is a read.
+
+    Returns the bus's full stream of messages with only the fields needed to plot
+    the timeline, omitting message bodies and receipt notes. Selecting an event
+    fetches the full message on demand via `log(..., msg_id=...)`.
+    """
+    del now
+    roles = {int(row["id"]): str(row["role"]) for row in store.all("SELECT id, role FROM members")}
+    recipients_by_msg: dict[int, list[str]] = {}
+    pending_by_msg: dict[int, list[str]] = {}
+    for row in store.all(
+        """
+        SELECT r.msg_id, r.member_id, CASE WHEN rc.msg_id IS NOT NULL THEN 1 ELSE 0 END AS acked
+        FROM recipients r
+        LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
+        ORDER BY r.msg_id, r.member_id
+        """
+    ):
+        msg_id = int(row["msg_id"])
+        role = roles[int(row["member_id"])]
+        recipients_by_msg.setdefault(msg_id, []).append(role)
+        if not row["acked"]:
+            pending_by_msg.setdefault(msg_id, []).append(role)
+
+    out: list[dict[str, Any]] = []
+    for row in store.all(
+        "SELECT id, created_ms, sender_member_id, kind, reply_to FROM messages ORDER BY id"
+    ):
+        msg_id = int(row["id"])
+        sender_id = row["sender_member_id"]
+        sender = messaging.SYSTEM if sender_id is None else roles[int(sender_id)]
+        reply_to = int(row["reply_to"]) if row["reply_to"] is not None else None
+        out.append(
+            {
+                "msg_id": msg_id,
+                "created_at": clockmod.iso(int(row["created_ms"])),
+                "sender": sender,
+                "kind": str(row["kind"]),
+                "reply_to": reply_to,
+                "recipients": recipients_by_msg.get(msg_id, []),
+                "pending": pending_by_msg.get(msg_id, []),
+            }
+        )
+    return {"events": out}
