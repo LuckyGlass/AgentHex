@@ -127,6 +127,19 @@
   </section>
 
   <section class="card">
+    <h2 data-i18n="skill.title">Agent skill</h2>
+    <div class="form pad">
+      <label for="skill-path" data-i18n="skill.path">Skill file path</label>
+      <div class="row skill-row">
+        <input id="skill-path" type="text" class="mono" readonly spellcheck="false">
+        <button type="button" class="btn" id="skill-copy" data-i18n="skill.copy" disabled>Copy skill path</button>
+      </div>
+      <div class="hint" data-i18n="skill.hint">Give this file path to your agent to help install the AgentHex skill.</div>
+      <div class="hint" id="skill-copy-hint" role="status"></div>
+    </div>
+  </section>
+
+  <section class="card">
     <h2><span data-i18n="panel.buses">Buses</span> <span class="count" id="buses-count">0</span></h2>
     <div class="empty" id="buses-empty" data-i18n="panel.loading">Loading&hellip;</div>
     <div class="scroll" id="buses-table" hidden>
@@ -146,6 +159,7 @@
       <label for="make-workspace" data-i18n="panel.workspaceLabel">Workspace</label>
       <div class="row">
         <input id="make-workspace" name="workspace" type="text" class="mono" spellcheck="false" placeholder="D:\work\demo">
+        <button type="button" class="btn" id="make-browse" data-i18n="folder.title">Select folder</button>
         <button type="submit" class="btn primary" id="make-submit" data-i18n="panel.makeBus">Make a bus</button>
       </div>
       <div class="hint"><span data-i18n="panel.makeHintBefore">The absolute path of a folder that exists. The bus is made in a folder named</span> <code>.agenthex</code> <span data-i18n="panel.makeHintAfter">inside it, and a workspace holds at most one bus.</span></div>

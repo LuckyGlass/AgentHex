@@ -156,6 +156,7 @@ def test_with_no_mark_the_platform_says_it_is_not_running(clock: ManualClock) ->
         "pid": os.getpid(),
         "beat": None,
         "version": __version__,
+        "skill_path": str(Path(__file__).resolve().parent.parent / "agenthex" / "SKILL.md"),
     }
 
 
@@ -463,6 +464,72 @@ def pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 # ---- the control panel
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_native_folder_selection_returns_a_path_or_cancel_without_writing(
+    site: Site, bus: Bus, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    selected = None if cancel else at(bus)
+    before = tree(bus.workspace)
+    registry_before = tree(registry.home())
+
+    def chooser(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        assert args == [sys.executable, "-m", "agenthex.folder_picker", at(bus), "zh"]
+        # A chooser must not stop the server answering other requests.
+        # Use the page so this independent request does not open SQLite and create
+        # its permitted empty WAL/SHM files inside the tree being compared below.
+        assert site.get("/").status == 200
+        return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "path": selected}))
+
+    monkeypatch.setattr(platform.subprocess, "run", chooser)
+    answer = site.post("/api/workspaces/pick", {"path": at(bus), "language": "zh"})
+    assert answer.status == 200
+    assert answer.data == {"ok": True, "path": selected}
+    assert tree(bus.workspace) == before
+    assert tree(registry.home()) == registry_before
+
+
+def test_native_folder_picker_requires_host_token_and_valid_arguments(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("An unauthorized or malformed request must never open a chooser")
+
+    monkeypatch.setattr(platform.subprocess, "run", unexpected)
+    endpoint = "/api/workspaces/pick"
+    assert site.post(endpoint, {}, token=None).status == 403
+    assert site.post(endpoint, {}, host="elsewhere.example").status == 403
+    for body in ({"path": []}, {"path": None}, {"language": "unknown"}, {"language": {}}):
+        answer = site.post(endpoint, body)
+        assert (answer.status, answer.error["code"]) == (400, "bad_arguments")
+
+
+@pytest.mark.parametrize("failure", ["no_toolkit", "bad_output", "timeout", "missing_path"])
+def test_native_folder_picker_errors_allow_retry(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def failed(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, 300)
+        output = {"no_toolkit": '{"ok": false}', "bad_output": "not JSON", "missing_path": json.dumps({"ok": True, "path": str(tmp_path / "missing")})}
+        return subprocess.CompletedProcess(args, 0, output[failure])
+
+    monkeypatch.setattr(platform.subprocess, "run", failed)
+    answer = site.post("/api/workspaces/pick", {})
+    assert answer.error["code"] == ("folder_picker_timeout" if failure == "timeout" else "folder_picker_unavailable")
+    monkeypatch.setattr(platform.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, '{"ok": true, "path": null}'))
+    assert site.post("/api/workspaces/pick", {}).data == {"ok": True, "path": None}
+
+
+def test_only_one_native_folder_picker_can_be_open(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A second chooser must not be opened")
+
+    monkeypatch.setattr(platform.subprocess, "run", unexpected)
+    with site.platform._folder_picker_lock:
+        answer = site.post("/api/workspaces/pick", {})
+    assert (answer.status, answer.error["code"]) == (400, "folder_picker_busy")
+
+
 def test_the_control_panel_answers_every_bus_with_its_state_and_how_many_are_on_it(
     site: Site, bus: Bus, clock: ManualClock, tmp_path: Path
 ) -> None:
@@ -476,7 +543,13 @@ def test_the_control_panel_answers_every_bus_with_its_state_and_how_many_are_on_
     out = site.get("/api/buses").data
 
     assert out["ok"] is True
-    assert out["platform"] == {"running": False, "pid": os.getpid(), "beat": None, "version": __version__}
+    skill_path = Path(out["platform"]["skill_path"])
+    assert skill_path.is_absolute()
+    assert skill_path.read_text(encoding="utf-8").startswith("---\nname: agenthex\n")
+    assert out["platform"] == {
+        "running": False, "pid": os.getpid(), "beat": None, "version": __version__,
+        "skill_path": str(Path(__file__).resolve().parent.parent / "agenthex" / "SKILL.md"),
+    }
     assert [
         (b["workspace"], b["bus_dir"], b["state"], b["members"], b["present"], b["unreachable"])
         for b in out["buses"]

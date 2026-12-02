@@ -244,14 +244,14 @@
 
   /** A POST of the owner's. It is never abandoned when the view changes: the owner asked for it
    * and is told how it ended. */
-  async function post(path, body) {
+  async function post(path, body, timeout = COMMAND_TIMEOUT_MS) {
     const controller = new AbortController();
-    const guard = setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
+    const guard = setTimeout(() => controller.abort(), timeout);
     try {
       return await call(path, { body, signal: controller.signal });
     } catch (err) {
       if (err && err.name === "AbortError") {
-        throw new ApiError(0, { code: "no_answer", message: t("err.cmdTimedOut", { s: COMMAND_TIMEOUT_MS / 1000 }) });
+        throw new ApiError(0, { code: "no_answer", message: t("err.cmdTimedOut", { s: timeout / 1000 }) });
       }
       throw err;
     } finally {
@@ -636,6 +636,45 @@
   }
 
   function bindPanel() {
+    $("#skill-copy").addEventListener("click", async () => {
+      const input = $("#skill-path");
+      const hint = $("#skill-copy-hint");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        hint.dataset.i18n = "skill.copyOk";
+      } catch (err) {
+        input.focus();
+        input.select();
+        hint.dataset.i18n = "skill.copyFail";
+      }
+      text(hint, t(hint.dataset.i18n));
+    });
+    const browse = $("#make-browse");
+    browse.addEventListener("click", async () => {
+      const input = $("#make-workspace");
+      const submit = $("#make-submit");
+      const error = $("#make-error");
+      browse.disabled = true;
+      submit.disabled = true;
+      input.disabled = true;
+      text(browse, t("folder.selecting"));
+      text(error, "");
+      try {
+        const data = await post("/api/workspaces/pick", {
+          path: input.value.trim(), language: I18n.getLang(),
+        }, 310000);
+        if (data.path !== null) input.value = data.path;
+      } catch (err) {
+        const key = { folder_picker_unavailable: "folder.unavailable", folder_picker_busy: "folder.busy", folder_picker_timeout: "folder.timeout" }[err.code];
+        text(error, key ? t(key) : describeError(err));
+      } finally {
+        browse.disabled = false;
+        submit.disabled = false;
+        input.disabled = false;
+        text(browse, t("folder.title"));
+        if (input.isConnected) input.focus();
+      }
+    });
     $("#make-form").addEventListener("submit", async (event) => {
       // The page never navigates: a bus is made by one request.
       event.preventDefault();
@@ -648,6 +687,7 @@
         return text($("#make-error"), t("panel.errNotAbs"));
       }
       button.disabled = true;
+      browse.disabled = true;
       text(button, t("panel.making"));
       try {
         const data = await post("/api/buses", { workspace });
@@ -662,6 +702,7 @@
         text($("#make-error"), describeError(err));
       } finally {
         button.disabled = false;
+        browse.disabled = false;
         text(button, t("panel.makeBus"));
       }
     });
@@ -677,6 +718,11 @@
     const platform = data.platform !== null && typeof data.platform === "object" ? data.platform : {};
     const buses = Array.isArray(data.buses) ? data.buses : [];
     const running = platform.running === true;
+
+    const skillPath = typeof platform.skill_path === "string" ? platform.skill_path : "";
+    const skillInput = $("#skill-path");
+    if (skillInput.value !== skillPath) skillInput.value = skillPath;
+    $("#skill-copy").disabled = !skillPath;
 
     flag($("#platform-led"), "off", !running);
     text($("#platform-state"), running ? t("panel.running") : t("panel.notRunning"));
