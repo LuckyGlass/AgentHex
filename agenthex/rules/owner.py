@@ -193,3 +193,46 @@ def log(
         view["outcome"] = row["outcome"]
         out.append(view)
     return {"messages": out}
+
+
+def timeline(store: Store, now: int) -> dict[str, Any]:
+    """Minimal message events for the panel's timeline (D74, I85). It is a read.
+
+    Returns the bus's full stream of messages with only the fields needed to plot
+    the timeline, omitting message bodies and receipt notes. Selecting an event
+    fetches the full message on demand via `log(..., msg_id=...)`.
+    """
+    del now
+    # One SELECT keeps admissions, messages, and receipts in one SQLite snapshot.
+    # Separate autocommit reads can meet a new member after loading the role map.
+    out: list[dict[str, Any]] = []
+    for row in store.all(
+        """
+        SELECT m.id, m.created_ms, m.sender_member_id, m.kind, m.reply_to,
+               sender.role AS sender_role, recipient.role AS recipient_role,
+               rc.msg_id AS acked
+        FROM messages m
+        LEFT JOIN members sender ON sender.id = m.sender_member_id
+        LEFT JOIN recipients r ON r.msg_id = m.id
+        LEFT JOIN members recipient ON recipient.id = r.member_id
+        LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
+        ORDER BY m.id, r.member_id
+        """
+    ):
+        msg_id = int(row["id"])
+        if not out or out[-1]["msg_id"] != msg_id:
+            out.append({
+                "msg_id": msg_id,
+                "created_at": clockmod.iso(int(row["created_ms"])),
+                "sender": messaging.SYSTEM if row["sender_member_id"] is None else str(row["sender_role"]),
+                "kind": str(row["kind"]),
+                "reply_to": int(row["reply_to"]) if row["reply_to"] is not None else None,
+                "recipients": [],
+                "pending": [],
+            })
+        if row["recipient_role"] is not None:
+            role = str(row["recipient_role"])
+            out[-1]["recipients"].append(role)
+            if row["acked"] is None:
+                out[-1]["pending"].append(role)
+    return {"events": out}

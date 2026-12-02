@@ -726,12 +726,14 @@ The predecessor's monitor and panel carry over (see [the design record](design-c
 - Members being probed, unreachable or `busy`, and the packages they hold.
 - Packages by state: who they are offered to, who holds them, how far they are from their delivery time.
 - Locks, grouped by package.
-- The message flow and the timeline, with system events (join, leave, unreachable, back, replaced) among the messages.
+- The message flow and the timeline, with system events (join, leave, unreachable, back, replaced) among the messages. The timeline offers multiple time scales (`all`, `24h`, `1h`, `5m`, and a custom range selected by dragging on the timeline or entering bounds), loads minimal event records without message bodies so long buses remain readable, and fetches a message's full detail on demand when selected (D74, I85).
 - The log API identifies package invitations by their requester/System type, round and recorded open/closed state, even when an invitation has no receipt (section 11.5).
 - Warnings issued.
 - The settings.
 
 A card's heading carries its title, its count and, where the card has a note on how it is to be read, an info button at its end. The note is shown while that button is pointed at or focused, and the heading itself stays short (D73, I84).
+
+The panel remembers owner view preferences across visits through a general `resume` mechanism (D75, I86), starting with each bus's timeline scale and custom window.
 
 The page keeps the predecessor's rules: all text is inserted as text and never as markup, one node per message, member and lock updated in place, and no request to any other origin.
 
@@ -830,6 +832,7 @@ The deliverable is a single executable named `agenthex`, placed on `PATH`. It mu
 - **A read-only proof for the views.** A byte-for-byte comparison of the database and its write-ahead log before and after the monitor runs and the panel is read with no owner's command given. A read in WAL mode may create the log and the shared-memory index beside the database; what is compared is the bytes of what existed before, as the predecessor found (I48).
 - **The timer experiment.** With `tools/timer_experiment.py`, on each platform, in three calls: `spawn`, which starts a process from inside the call; `check`, a minute later, which tells whether it is still running; `stop`. What it found on ZCode is in section 6.4.
 - **The monitor in a real console, and the panel in a real browser.**
+- **Timeline control regressions.** `node --test tests/test_timeline_ui.cjs` checks SVG visibility and preservation of custom range drafts across polls. This uses Node's built-in test runner; the shipped platform still has no runtime dependencies beyond Python.
 
 ### 18.4 Trust model
 
@@ -948,6 +951,8 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D71 | Choose a workspace folder | The control panel offers folder selection when creating a bus, retaining manual path entry. Choosing a folder fills the path without creating a bus. | agreed, 2026-12-02 |
 | D72 | Copy the skill path | The control panel offers a button to copy the absolute path of AgentHex's bundled skill file, helping the owner install it on an agent platform. | agreed, 2026-12-02 |
 | D73 | A card's note behind an info button | The note on how a card is read, such as the timeline's, is not written out in the card's heading: written out, the notes crowded the page. Each sits behind an info button at the end of its heading and is shown when the owner points at the button. | agreed, 2026-12-02 |
+| D74 | Multi-scale timeline with minimal events | The timeline supports five scales: `all`, `24h`, `1h` (default), `5m`, and `custom` (via direct drag-to-zoom on the timeline or explicit bounds). The message log continues to load the newest 200 full messages by default, while the timeline loads the bus's full stream of minimal events (only the fields needed to render) and fetches full message details on demand when an event is selected. | agreed, 2026-12-02 |
+| D75 | General panel resume | The web panel maintains a reusable `resume` concept that remembers the owner's view state across reloads and visits (starting with the timeline scale and custom window), extensible to future panel preferences without modifying bus state or the registry. | agreed, 2026-12-02 |
 
 ### 21.2 Led: implementation decisions
 
@@ -1039,6 +1044,8 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I82 | The folder picker uses `tkinter.filedialog.askdirectory` to open the system chooser, in a separate process so the platform's clock and HTTP requests continue. The token-protected endpoint accepts the current path and page language; an invalid starting path falls back to the user's home. Only one chooser may be open per platform. Cancellation leaves the path unchanged; an unavailable toolkit or desktop produces an error with manual entry still available. The chooser waits at most five minutes, without changing a workspace or the registry. Python checkouts need the optional Tk module for this convenience; S4 must bundle it and support the chooser entry point in the executable. | 5.2, 16.4, 18.2 |
 | I83 | On Windows, the folder chooser process enables Per Monitor v2 DPI awareness before importing Tk or creating any window, so Windows renders its system dialog at the display's DPI instead of stretching a 96-DPI bitmap. Older Windows versions fall back to per-monitor awareness, then system awareness when the newer APIs are absent. An awareness already established by the executable is retained. S4 should declare PerMonitorV2 in the executable manifest. | 16.4, 18.2 |
 | I84 | An info button is the last thing in a heading, after the count. Its note is a bubble drawn by the page's own styles under the button, shown while the button is hovered or has the keyboard focus; the note is also the button's name for assistive technology and follows the page's language (I81). A helper read before anything is typed, such as the control panel's notes under its form, stays written where it is. | 16.2, 16.4 |
+| I85 | `GET /api/bus/timeline?w=<workspace>` is a read-only panel endpoint that returns the bus's complete stream of minimal message events (`msg_id`, `sender`, `kind`, `created_at`, `reply_to`, `recipients`, `pending`) from one SQLite snapshot without bodies, receipts notes, or settling. Selecting a dot on the timeline opens the message drawer, which reads from the loaded log window or fetches that single message via `msg_id`. Dragging horizontally across the timeline plot enters the `custom` scale with the selected bounds; preset scales (`24h`, `1h`, `5m`) anchor to current time and advance with polls. Polling preserves unsubmitted custom bounds; an explicit range or scale action resynchronizes them. The brush overlay is hidden after a drag ends, and the current-time marker is hidden outside the visible window. | 16.2, 16.4 |
+| I86 | Panel `resume` state is stored in browser `localStorage` under a single versioned JSON key `agenthex.resume.v1`, partitioned into a `global` bucket and per-bus buckets keyed by workspace path. Reads validate shape and fall back cleanly when storage is unavailable or corrupted; no bus file or registry file is written (D60). | 16.2, 16.4 |
 
 ### 21.3 Open until the pilot
 

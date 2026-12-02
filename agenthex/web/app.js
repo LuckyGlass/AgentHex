@@ -43,7 +43,80 @@
   const TICK_STEPS = [1000, 2000, 5000, 10000, 15000, 30000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE,
     15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY];
 
+  const TIMELINE_SCALES = ["all", "24h", "1h", "5m", "custom"];
+  const DEFAULT_TIMELINE_SCALE = "1h";
+  const TIMELINE_SPANS = { "24h": DAY, "1h": HOUR, "5m": 5 * MINUTE };
+
   const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
+
+  // ===== general panel resume (D75, I86) =====
+  // Persists owner view preferences in browser localStorage under a single versioned JSON envelope:
+  //   { version: 1, global: { ... }, buses: { "<workspace>": { ... } } }
+  // Future features can store global or per-bus preferences through Resume.get / Resume.set / Resume.clear.
+
+  const RESUME_KEY = "agenthex.resume.v1";
+  const RESUME_VERSION = 1;
+
+  const Resume = (() => {
+    function empty() {
+      return { version: RESUME_VERSION, global: {}, buses: {} };
+    }
+    function readStore() {
+      try {
+        const raw = window.localStorage.getItem(RESUME_KEY);
+        if (!raw) return empty();
+        const parsed = JSON.parse(raw);
+        if (parsed === null || typeof parsed !== "object" || parsed.version !== RESUME_VERSION) return empty();
+        const global = parsed.global !== null && typeof parsed.global === "object" && !Array.isArray(parsed.global)
+          ? parsed.global : {};
+        const buses = parsed.buses !== null && typeof parsed.buses === "object" && !Array.isArray(parsed.buses)
+          ? parsed.buses : {};
+        return { version: RESUME_VERSION, global, buses };
+      } catch {
+        return empty();
+      }
+    }
+    function writeStore(data) {
+      try {
+        window.localStorage.setItem(RESUME_KEY, JSON.stringify(data));
+      } catch {
+        // Storage may be unavailable in private browsing or restricted contexts.
+      }
+    }
+    function bucketOf(data, scope, create) {
+      if (scope === "global" || scope === null || scope === undefined) return data.global;
+      const key = String(scope);
+      let bucket = data.buses[key];
+      if (bucket === null || typeof bucket !== "object" || Array.isArray(bucket)) {
+        if (!create) return null;
+        bucket = data.buses[key] = {};
+      }
+      return bucket;
+    }
+    return {
+      get(scope, key, fallback, validate) {
+        const bucket = bucketOf(readStore(), scope, false);
+        if (bucket === null || !(key in bucket)) return fallback;
+        const value = bucket[key];
+        if (typeof validate === "function" && !validate(value)) return fallback;
+        return value;
+      },
+      set(scope, key, value) {
+        const data = readStore();
+        const bucket = bucketOf(data, scope, true);
+        bucket[key] = value;
+        writeStore(data);
+      },
+      clear(scope, key) {
+        const data = readStore();
+        const bucket = bucketOf(data, scope, false);
+        if (bucket === null || !(key in bucket)) return;
+        delete bucket[key];
+        writeStore(data);
+      },
+    };
+  })();
+  window.AgentHexResume = Resume;
 
   // ===== small helpers =====
 
@@ -80,7 +153,8 @@
   }
 
   function show(node, visible) {
-    node.hidden = !visible;
+    // SVG elements do not reflect a `hidden` property like HTML elements do.
+    node.toggleAttribute("hidden", !visible);
   }
 
   function flag(node, name, on) {
@@ -841,11 +915,45 @@
 
   // ===== the panel of one bus: state and what is asked =====
 
+  function isValidTimelineResume(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    if (!TIMELINE_SCALES.includes(value.scale)) return false;
+    if (value.scale === "custom") {
+      return typeof value.from === "number" && Number.isFinite(value.from)
+        && typeof value.to === "number" && Number.isFinite(value.to)
+        && value.to > value.from;
+    }
+    return true;
+  }
+
+  function loadTimelineResume(w) {
+    const saved = Resume.get(w, "timeline", null, isValidTimelineResume);
+    if (saved === null) {
+      return { scale: DEFAULT_TIMELINE_SCALE, from: null, to: null, error: "" };
+    }
+    return {
+      scale: saved.scale,
+      from: saved.scale === "custom" ? saved.from : null,
+      to: saved.scale === "custom" ? saved.to : null,
+      error: "",
+    };
+  }
+
+  function saveTimelineResume(S) {
+    const payload = S.tl.scale === "custom" && S.tl.from !== null && S.tl.to !== null
+      ? { scale: "custom", from: S.tl.from, to: S.tl.to }
+      : { scale: S.tl.scale, from: null, to: null };
+    Resume.set(S.w, "timeline", payload);
+  }
+
   function newBus(w) {
     return {
       w,
       status: null,             // the last answer of /api/bus/status
-      messages: [],             // the loaded messages, oldest first
+      messages: [],             // the loaded full messages, oldest first
+      timeline: [],             // the full stream of minimal events for the timeline (D74)
+      timelineLoaded: false,
+      tl: loadTimelineResume(w),
       byId: new Map(),
       extra: new Map(),         // messages outside the loaded window, fetched one at a time for the drawer
       limit: LOG_LIMIT,
@@ -929,6 +1037,7 @@
         poller.kick();
       }
     });
+    bindTimelineControls(S);
   }
 
   async function busWork(signal) {
@@ -950,10 +1059,11 @@
         renderLog();
         renderAfterLog(S);
       })),
+      keep(fetchTimeline(S, signal)),
     ]);
     if (failure !== null) throw failure;
     if (bus === S && !signal.aborted) {
-      // Both answers are in: the lanes (from the roster) and the dots (from the log) are of one moment.
+      // Status and minimal timeline events are in: lanes and dots are of one moment.
       renderTimeline();
       await Promise.all([refreshExtras(S, signal), refreshMetrics(S, signal)]);
     }
@@ -1006,6 +1116,27 @@
       if (top === null || m.msg_id > top) top = m.msg_id;
     }
     return top;
+  }
+
+  function normaliseTimelineEvent(item) {
+    const at = moment(item.created_at);
+    return {
+      msg_id: Number(item.msg_id),
+      sender: typeof item.sender === "string" ? item.sender : "",
+      kind: typeof item.kind === "string" ? item.kind : "",
+      recipients: Array.isArray(item.recipients) ? item.recipients.map(String) : [],
+      pending: Array.isArray(item.pending) ? item.pending.map(String) : [],
+      reply_to: typeof item.reply_to === "number" ? item.reply_to : null,
+      at: Number.isFinite(at) ? at : null,
+    };
+  }
+
+  /** Fetch the complete stream of minimal events for the timeline (D74, I85). */
+  async function fetchTimeline(S, signal) {
+    const data = await call(withQuery("/api/bus/timeline", { w: S.w }), { signal });
+    if (bus !== S || signal.aborted) return;
+    S.timeline = Array.isArray(data.events) ? data.events.map(normaliseTimelineEvent) : [];
+    S.timelineLoaded = true;
   }
 
   /** Bring the loaded window up to date: the newest `limit` messages. The server keeps the
@@ -2236,13 +2367,175 @@
 
   // ---- the timeline
 
+  function toLocalInputValue(ms) {
+    if (ms === null || !Number.isFinite(ms)) return "";
+    const d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
+      + "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
+  function fromLocalInputValue(str) {
+    if (typeof str !== "string" || str.trim() === "") return null;
+    const ms = Date.parse(str);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function timelineBounds(S, events, now) {
+    let first = null;
+    let last = null;
+    for (const m of events) {
+      if (m.at === null) continue;
+      if (first === null || m.at < first) first = m.at;
+      if (last === null || m.at > last) last = m.at;
+    }
+    const scale = S.tl.scale;
+    if (scale === "all") {
+      const t0 = first === null ? now - MINUTE : first;
+      const t1 = Math.max(now, t0 + MINUTE, (last === null ? t0 : last) + 5000);
+      return { t0, t1, first, last };
+    }
+    if (scale in TIMELINE_SPANS) {
+      const span = TIMELINE_SPANS[scale];
+      return { t0: now - span, t1: now, first, last };
+    }
+    // Custom scale: use saved bounds if valid, otherwise default to a 1h window around the latest event.
+    if (S.tl.from !== null && S.tl.to !== null && S.tl.to > S.tl.from) {
+      return { t0: S.tl.from, t1: S.tl.to, first, last };
+    }
+    const anchor = last !== null ? Math.max(last + 5000, now) : now;
+    const t0 = anchor - HOUR;
+    return { t0, t1: anchor, first, last };
+  }
+
+  function syncCustomInputs(S, t0, t1, force = false) {
+    const fromInput = $("#tl-from");
+    const toInput = $("#tl-to");
+    if (fromInput === null || toInput === null) return;
+    // Polls keep the applied range unchanged. Preserve both drafts even after
+    // focus moves between inputs; explicit range/scale actions replace them.
+    const inputs = S.tl.inputs;
+    if (!force && inputs && inputs.from === t0 && inputs.to === t1) return;
+    S.tl.inputs = { from: t0, to: t1 };
+    fromInput.value = toLocalInputValue(t0);
+    toInput.value = toLocalInputValue(t1);
+  }
+
+  function setTimelineScale(S, scale, customFrom, customTo) {
+    if (!TIMELINE_SCALES.includes(scale)) return;
+    S.tl.scale = scale;
+    S.tl.error = "";
+    if (scale === "custom") {
+      if (typeof customFrom === "number" && typeof customTo === "number" && customTo > customFrom) {
+        S.tl.from = customFrom;
+        S.tl.to = customTo;
+      } else if (S.tl.from === null || S.tl.to === null || S.tl.to <= S.tl.from) {
+        const now = Date.now();
+        const { t0, t1 } = timelineBounds({ tl: { scale: "all", from: null, to: null } }, S.timeline, now);
+        S.tl.from = t0;
+        S.tl.to = t1;
+      }
+      syncCustomInputs(S, S.tl.from, S.tl.to, true);
+    }
+    saveTimelineResume(S);
+    renderTimeline();
+  }
+
+  function bindTimelineControls(S) {
+    const controls = $("#timeline-controls");
+    if (controls === null) return;
+    for (const btn of controls.querySelectorAll(".tl-scale")) {
+      btn.addEventListener("click", () => {
+        if (bus !== S) return;
+        const nextScale = btn.dataset.scale;
+        if (nextScale === "custom") {
+          // Seed custom inputs from the currently visible window so the transition is seamless.
+          const cur = timelineBounds(S, S.timeline, Date.now());
+          setTimelineScale(S, "custom", S.tl.from !== null && S.tl.to !== null ? S.tl.from : cur.t0,
+            S.tl.from !== null && S.tl.to !== null ? S.tl.to : cur.t1);
+        } else {
+          setTimelineScale(S, nextScale);
+        }
+      });
+    }
+    const applyCustom = () => {
+      if (bus !== S) return;
+      const from = fromLocalInputValue($("#tl-from").value);
+      const to = fromLocalInputValue($("#tl-to").value);
+      if (from === null || to === null || to <= from) {
+        S.tl.error = t("tl.invalidRange");
+        renderTimeline();
+        return;
+      }
+      setTimelineScale(S, "custom", from, to);
+    };
+    $("#tl-apply").addEventListener("click", applyCustom);
+    for (const id of ["#tl-from", "#tl-to"]) {
+      $(id).addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          applyCustom();
+        }
+      });
+    }
+    const pan = (dir) => {
+      if (bus !== S) return;
+      const { t0, t1 } = timelineBounds(S, S.timeline, Date.now());
+      const shift = Math.max(1000, Math.round((t1 - t0) * 0.5)) * dir;
+      setTimelineScale(S, "custom", t0 + shift, t1 + shift);
+    };
+    $("#tl-pan-left").addEventListener("click", () => pan(-1));
+    $("#tl-pan-right").addEventListener("click", () => pan(1));
+    $("#tl-show-all").addEventListener("click", () => {
+      if (bus !== S) return;
+      setTimelineScale(S, "all");
+    });
+    $("#tl-jump-latest").addEventListener("click", () => {
+      if (bus !== S) return;
+      const now = Date.now();
+      const { t0, t1, last } = timelineBounds(S, S.timeline, now);
+      if (last === null) {
+        setTimelineScale(S, "all");
+        return;
+      }
+      const span = S.tl.scale in TIMELINE_SPANS ? TIMELINE_SPANS[S.tl.scale] : Math.max(MINUTE, t1 - t0);
+      const pad = Math.min(Math.round(span * 0.1), 30000);
+      setTimelineScale(S, "custom", last - span + pad, last + pad);
+    });
+    renderTimelineControls(S, null, null, 0);
+  }
+
+  function renderTimelineControls(S, t0, t1, total) {
+    const controls = $("#timeline-controls");
+    if (controls === null) return;
+    for (const btn of controls.querySelectorAll(".tl-scale")) {
+      const on = btn.dataset.scale === S.tl.scale;
+      flag(btn, "on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    const isCustom = S.tl.scale === "custom";
+    show($("#timeline-custom"), isCustom);
+    if (isCustom && t0 !== null && t1 !== null) {
+      syncCustomInputs(S, t0, t1);
+    }
+    const note = $("#timeline-range-note");
+    if (note !== null) {
+      if (S.tl.error) {
+        text(note, S.tl.error);
+        flag(note, "err", true);
+      } else {
+        flag(note, "err", false);
+        text(note, total > 0 ? t("tl.dragHint") : "");
+      }
+    }
+  }
+
   /** One lane for each member on the bus, then one for each sender that is no longer on it, and
-   * one for the System at the end. */
-  function timelineLanes(S) {
+   * one for the System at the end. Counts reflect the currently visible time window. */
+  function timelineLanes(S, visible) {
     const lanes = [];
     const index = new Map();
     const counts = new Map();
-    for (const m of S.messages) {
+    for (const m of visible) {
       counts.set(m.sender, (counts.get(m.sender) || 0) + 1);
     }
     const add = (key, cls) => {
@@ -2257,7 +2550,7 @@
       add(String(m.role), cls);
     }
     let system = false;
-    for (const m of S.messages) {
+    for (const m of visible) {
       if (m.sender === SYSTEM) system = true;
       else add(m.sender, index.has(m.sender) ? lanes[index.get(m.sender)].cls : "left");
     }
@@ -2314,20 +2607,114 @@
     });
   }
 
+  function attachTimelineBrush(svg) {
+    const bg = svg._brushBg;
+    const sel = svg._brushSel;
+    const label = svg._brushLabel;
+    let drag = null;
+
+    const toSvgX = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const geom = svg._geom;
+      if (!rect.width || !geom) return 0;
+      const raw = ((clientX - rect.left) / rect.width) * geom.W;
+      return Math.max(geom.plotLeft, Math.min(geom.plotRight, raw));
+    };
+
+    const updateBox = (x0, x1) => {
+      const geom = svg._geom;
+      const left = Math.min(x0, x1);
+      const width = Math.abs(x1 - x0);
+      attr(sel, "x", left.toFixed(1));
+      attr(sel, "y", geom.TOP - 4);
+      attr(sel, "width", width.toFixed(1));
+      attr(sel, "height", geom.H - geom.TOP - 4);
+      const tA = geom.t0 + ((left - geom.plotLeft) / (geom.plotRight - geom.plotLeft)) * (geom.t1 - geom.t0);
+      const tB = geom.t0 + ((left + width - geom.plotLeft) / (geom.plotRight - geom.plotLeft)) * (geom.t1 - geom.t0);
+      const mid = left + width / 2;
+      attr(label, "x", Math.max(geom.plotLeft + 48, Math.min(geom.plotRight - 48, mid)).toFixed(1));
+      attr(label, "y", geom.TOP + 12);
+      text(label, fmtClock(tA) + " \u2013 " + fmtClock(tB));
+    };
+
+    const endDrag = (commit, clientX) => {
+      if (drag === null) return;
+      const startX = drag.x0;
+      const pointerId = drag.pointerId;
+      drag = null;
+      flag(svg, "brushing", false);
+      show(sel, false);
+      show(label, false);
+      try { bg.releasePointerCapture(pointerId); } catch {}
+      if (!commit || bus === null || !svg._geom) return;
+      const endX = toSvgX(clientX);
+      if (Math.abs(endX - startX) < 8) return;
+      const geom = svg._geom;
+      const left = Math.min(startX, endX);
+      const right = Math.max(startX, endX);
+      const frac0 = (left - geom.plotLeft) / (geom.plotRight - geom.plotLeft);
+      const frac1 = (right - geom.plotLeft) / (geom.plotRight - geom.plotLeft);
+      const from = Math.round(geom.t0 + frac0 * (geom.t1 - geom.t0));
+      const to = Math.max(from + 1000, Math.round(geom.t0 + frac1 * (geom.t1 - geom.t0)));
+      setTimelineScale(bus, "custom", from, to);
+    };
+
+    bg.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !svg._geom) return;
+      event.preventDefault();
+      const x0 = toSvgX(event.clientX);
+      drag = { x0, pointerId: event.pointerId };
+      try { bg.setPointerCapture(event.pointerId); } catch {}
+      flag(svg, "brushing", true);
+      show(sel, true);
+      show(label, true);
+      updateBox(x0, x0);
+    });
+    bg.addEventListener("pointermove", (event) => {
+      if (drag === null) return;
+      updateBox(drag.x0, toSvgX(event.clientX));
+    });
+    bg.addEventListener("pointerup", (event) => endDrag(true, event.clientX));
+    bg.addEventListener("pointercancel", () => endDrag(false, 0));
+  }
+
   function renderTimeline() {
     const S = bus;
     if (S === null) return;
     const wrap = $("#timeline");
-    const messages = S.messages;
+    const allEvents = S.timeline;
+    const total = allEvents.length;
     const countNode = $("#timeline-count");
-    if (countNode !== null) text(countNode, String(messages.length));
-    renderTimelineLegend(messages);
-    show(wrap, messages.length > 0);
-    show($("#timeline-empty"), messages.length === 0);
-    text($("#timeline-empty"), S.loaded
+    const now = Date.now();
+    const { t0, t1, last } = timelineBounds(S, allEvents, now);
+    const visible = total === 0
+      ? []
+      : allEvents.filter((m) => m.at !== null && m.at >= t0 && m.at <= t1);
+
+    renderTimelineControls(S, t0, t1, total);
+    if (countNode !== null) {
+      text(countNode, total === 0 || S.tl.scale === "all"
+        ? String(total)
+        : t("tl.countRange", { shown: visible.length, total }));
+    }
+    renderTimelineLegend(visible);
+
+    const hasEvents = total > 0;
+    const windowEmpty = hasEvents && visible.length === 0;
+    show(wrap, hasEvents);
+    show($("#timeline-empty"), !hasEvents);
+    text($("#timeline-empty"), S.timelineLoaded
       ? t("tl.empty")
       : t("panel.loading"));
-    if (messages.length === 0) return;
+
+    const emptyBar = $("#timeline-window-empty");
+    show(emptyBar, windowEmpty);
+    if (windowEmpty && last !== null) {
+      const ago = fmtDur(Math.max(0, now - last));
+      text($("#timeline-window-empty-text"),
+        t(S.tl.scale === "custom" ? "tl.windowEmptyCustom" : "tl.windowEmpty", { ago }));
+    }
+    if (!hasEvents) return;
 
     let svg = wrap._svg;
     if (svg === undefined) {
@@ -2336,6 +2723,7 @@
       svg._axis = svgEl("line", "axis");
       svg._ticks = svgEl("g");
       svg._lanes = svgEl("g");
+      svg._brushBg = svgEl("rect", "brush-bg");
       svg._now = svgEl("g");
       svg._nowLine = svgEl("line", "now-line");
       svg._nowCap = svgEl("circle", "now-cap");
@@ -2343,10 +2731,19 @@
       svg._now.append(svg._nowLine, svg._nowCap);
       svg._links = svgEl("g");
       svg._dots = svgEl("g");
-      svg.append(svg._bands, svg._axis, svg._ticks, svg._lanes, svg._now, svg._links, svg._dots);
+      svg._brushSel = svgEl("rect", "brush-sel");
+      show(svg._brushSel, false);
+      svg._brushLabel = svgEl("text", "brush-label");
+      svg._brushLabel.setAttribute("text-anchor", "middle");
+      show(svg._brushLabel, false);
+      svg.append(
+        svg._bands, svg._axis, svg._ticks, svg._lanes, svg._brushBg,
+        svg._now, svg._links, svg._dots, svg._brushSel, svg._brushLabel,
+      );
+      attachTimelineBrush(svg);
       wrap.append(svg);
     }
-    const lanes = timelineLanes(S);
+    const lanes = timelineLanes(S, visible);
     const laneOf = new Map(lanes.map((lane, i) => [lane.key, i]));
     const W = 920;
     const RIGHT = 20;
@@ -2354,18 +2751,18 @@
     const TOP = 32;
     const longest = lanes.reduce((n, lane) => Math.max(n, lane.key.length), 0);
     const LEFT = Math.max(128, Math.min(248, longest * 7.2 + 54));
-    const now = Date.now();
-    const times = messages.map((m) => m.at);
-    const first = times.reduce((a, t) => (t !== null && (a === null || t < a)) ? t : a, null);
-    const last = times.reduce((a, t) => (t !== null && (a === null || t > a)) ? t : a, null);
-    const t0 = first === null ? now - MINUTE : first;
-    const t1 = Math.max(now, t0 + MINUTE, (last === null ? t0 : last) + 5000);
     const plotLeft = LEFT + 18;
     const plotRight = W - RIGHT;
     const x = (t) => plotLeft + ((t - t0) / (t1 - t0)) * (plotRight - plotLeft);
     const y = (lane) => TOP + lane * LANE + LANE / 2;
-    const H = TOP + lanes.length * LANE + 12;
+    const H = TOP + Math.max(1, lanes.length) * LANE + 12;
     attr(svg, "viewBox", "0 0 " + W + " " + H);
+    svg._geom = { W, H, TOP, plotLeft, plotRight, t0, t1 };
+
+    attr(svg._brushBg, "x", plotLeft);
+    attr(svg._brushBg, "y", TOP - 4);
+    attr(svg._brushBg, "width", plotRight - plotLeft);
+    attr(svg._brushBg, "height", H - TOP - 4);
 
     // Subtle alternating lane bands for visual scanning across wide spans.
     sync(svg._bands, lanes, (lane) => lane.key, () => svgEl("rect", "lane-band"), (rect, lane) => {
@@ -2388,14 +2785,18 @@
     attr(svg._axis, "y1", TOP - 4);
     attr(svg._axis, "y2", TOP - 4);
 
-    // Current-time marker on the right edge.
-    const nowX = Math.min(plotRight, Math.max(plotLeft, x(now)));
-    attr(svg._nowLine, "x1", nowX.toFixed(1));
-    attr(svg._nowLine, "x2", nowX.toFixed(1));
-    attr(svg._nowLine, "y1", TOP - 4);
-    attr(svg._nowLine, "y2", H - 8);
-    attr(svg._nowCap, "cx", nowX.toFixed(1));
-    attr(svg._nowCap, "cy", TOP - 4);
+    // Current-time marker, shown only when `now` falls within the visible window.
+    const showNow = now >= t0 && now <= t1;
+    show(svg._now, showNow);
+    if (showNow) {
+      const nowX = Math.min(plotRight, Math.max(plotLeft, x(now)));
+      attr(svg._nowLine, "x1", nowX.toFixed(1));
+      attr(svg._nowLine, "x2", nowX.toFixed(1));
+      attr(svg._nowLine, "y1", TOP - 4);
+      attr(svg._nowLine, "y2", H - 8);
+      attr(svg._nowCap, "cx", nowX.toFixed(1));
+      attr(svg._nowCap, "cy", TOP - 4);
+    }
 
     const span = t1 - t0;
     const step = TICK_STEPS.find((s) => span / s <= 6) || TICK_STEPS[TICK_STEPS.length - 1];
@@ -2410,7 +2811,7 @@
     // Where each dot goes. Messages sent in the same instant are stacked three high and spread right.
     const spot = new Map();
     const cluster = new Map();
-    for (const m of messages) {
+    for (const m of visible) {
       const lane = laneOf.get(m.sender);
       if (lane === undefined) continue;
       let px = x(m.at === null ? t0 : m.at);
@@ -2427,9 +2828,9 @@
       spot.set(m.msg_id, { x: px, y: py });
     }
 
-    // A curved link from a message to each reply to it that is loaded.
+    // A curved link from a message to each reply to it that is inside the visible window.
     const links = [];
-    for (const m of messages) {
+    for (const m of visible) {
       if (m.reply_to === null) continue;
       const from = spot.get(m.reply_to);
       const to = spot.get(m.msg_id);
@@ -2452,7 +2853,7 @@
       }
     });
 
-    sync(svg._dots, messages.filter((m) => spot.has(m.msg_id)), (m) => m.msg_id, makeDot,
+    sync(svg._dots, visible.filter((m) => spot.has(m.msg_id)), (m) => m.msg_id, makeDot,
       (g, m) => updateDot(g, m, spot.get(m.msg_id)));
   }
 
@@ -2537,7 +2938,7 @@
   function updateDot(g, m, p) {
     const S = bus;
     const [title, ring, dot, hit] = g.children;
-    const waiting = m.recipients.filter((who) => !(m.acks[who] !== null && typeof m.acks[who] === "object"));
+    const waiting = Array.isArray(m.pending) ? m.pending : [];
     const isSel = S.drawer.id === m.msg_id;
     // Filled once every recipient has acknowledged; hollow while one has not.
     const name = "dot " + kindClass(m.kind) + (waiting.length === 0 ? " full" : "")

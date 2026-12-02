@@ -192,8 +192,38 @@
       </section>
 
       <section class="card" id="timeline-card">
-        <h2><span data-i18n="tl.title">Timeline</span> <span class="count" id="timeline-count">0</span><button type="button" class="info" aria-label="one lane per sender &middot; a hollow dot still has a recipient that has not acknowledged" data-i18n-aria-label="tl.hint" data-i18n-tip="tl.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
+        <h2><span data-i18n="tl.title">Timeline</span> <span class="count" id="timeline-count">0</span><button type="button" class="info" aria-label="one lane per sender &middot; a hollow dot still has a recipient that has not acknowledged &middot; drag across the timeline to zoom" data-i18n-aria-label="tl.hint" data-i18n-tip="tl.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
+        <div class="tl-bar" id="timeline-controls">
+          <div class="tl-scales" role="group" aria-label="Time scale" data-i18n-aria-label="tl.scaleGroup">
+            <button type="button" class="tl-scale" data-scale="all" data-i18n="tl.scaleAll">All</button>
+            <button type="button" class="tl-scale" data-scale="24h" data-i18n="tl.scale24h">24h</button>
+            <button type="button" class="tl-scale" data-scale="1h" data-i18n="tl.scale1h">1h</button>
+            <button type="button" class="tl-scale" data-scale="5m" data-i18n="tl.scale5m">5m</button>
+            <button type="button" class="tl-scale" data-scale="custom" data-i18n="tl.scaleCustom">Custom</button>
+          </div>
+          <div class="tl-custom" id="timeline-custom" hidden>
+            <label class="tl-range-field">
+              <span data-i18n="tl.from">From</span>
+              <input type="datetime-local" step="1" id="tl-from">
+            </label>
+            <label class="tl-range-field">
+              <span data-i18n="tl.to">To</span>
+              <input type="datetime-local" step="1" id="tl-to">
+            </label>
+            <button type="button" class="tl-btn" id="tl-apply" data-i18n="tl.apply">Apply</button>
+            <button type="button" class="tl-btn" id="tl-pan-left" aria-label="Pan earlier" data-i18n-aria-label="tl.panLeft" data-i18n-title="tl.panLeft">&larr;</button>
+            <button type="button" class="tl-btn" id="tl-pan-right" aria-label="Pan later" data-i18n-aria-label="tl.panRight" data-i18n-title="tl.panRight">&rarr;</button>
+          </div>
+          <span class="tl-range-note" id="timeline-range-note"></span>
+        </div>
         <div class="tl-legend" id="timeline-legend" hidden></div>
+        <div class="tl-window-empty" id="timeline-window-empty" hidden>
+          <span id="timeline-window-empty-text"></span>
+          <div class="tl-window-empty-actions">
+            <button type="button" class="tl-btn" id="tl-show-all" data-i18n="tl.showAll">Show all</button>
+            <button type="button" class="tl-btn" id="tl-jump-latest" data-i18n="tl.jumpLatest">Jump to latest</button>
+          </div>
+        </div>
         <div class="tl-wrap" id="timeline"></div>
         <div class="empty" id="timeline-empty" data-i18n="panel.loading">Loading&hellip;</div>
       </section>

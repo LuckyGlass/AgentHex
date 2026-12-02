@@ -449,6 +449,8 @@ class Handler(BaseHTTPRequestHandler):
                         tag=(query.get("tag") or [None])[0],
                     )
                 )
+            elif url.path == "/api/bus/timeline":
+                self._reply(self.platform.bus_timeline(_param(url, "w")))
             elif url.path.startswith("/api/"):
                 raise HexError("not_found", f"There is nothing at {url.path}")
             else:
@@ -572,6 +574,19 @@ class Platform:
             return {
                 "ok": True,
                 **owner.log(store, store.now, tag=tag, after=after, limit=limit, msg_id=msg_id),
+            }
+        finally:
+            store.close()
+
+    def bus_timeline(self, workspace: str) -> dict[str, Any]:
+        """Minimal message events for the panel's timeline (D74, I85)."""
+        from agenthex.rules import owner
+
+        store = self._read(workspace)
+        try:
+            return {
+                "ok": True,
+                **owner.timeline(store, store.now),
             }
         finally:
             store.close()
