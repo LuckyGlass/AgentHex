@@ -293,3 +293,33 @@ def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: Manu
     planner_later = next(s for s in tl_later["busy"] if s["role"] == "planner")
     assert planner_later["end_cause"] == "call"
     assert planner_later["ended_at"] == early_ended_before
+
+
+def test_timeline_busy_expired_before_unreachable_stays_expired(bus: Bus, clock: ManualClock) -> None:
+    """When a member never returns after `busy` and becomes unreachable, the span remains expired."""
+    from agenthex import settling
+
+    add_member(bus, "coder", poll_interval_ms=60_000)
+    add_member(bus, "reviewer", poll_interval_ms=60_000)
+
+    bus.call("busy", "--as", "coder", "10m", "--note", "long build")
+    # Advance past busy (10m) + quiet interval (1m) -> probe sent, then + probe deadline (1m) -> unreachable.
+    clock.advance(11 * 60_000 + 1_000)
+    with Store.open(bus.dir, clock=clock) as store:
+        with store.transaction():
+            settling.settle(store, store.now)
+    clock.advance(60_000 + 1_000)
+    with Store.open(bus.dir, clock=clock) as store:
+        with store.transaction():
+            settling.settle(store, store.now)
+        coder = store.one("SELECT state, away_until_ms FROM members WHERE role = 'coder'")
+        assert coder["state"] == "unreachable"
+        assert coder["away_until_ms"] is None
+
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    coder_spans = [s for s in tl["busy"] if s["role"] == "coder"]
+    assert len(coder_spans) == 1
+    assert coder_spans[0]["ended_at"] == coder_spans[0]["until_at"]
+    assert coder_spans[0]["end_cause"] == "expired"
+    assert coder_spans[0]["note"] == "long build"

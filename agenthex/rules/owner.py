@@ -323,9 +323,10 @@ def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
         if is_current and cur["note"] is None and member["away_note"]:
             cur["note"] = str(member["away_note"])
         last_seen = int(member["last_seen_ms"])
-        if not is_current and cur["start_ms"] <= last_seen < until_ms:
-            # Ended early (e.g. via `recv` on an older bus without `member.busy_ended`);
-            # preserve this even after `now` passes `until_ms`.
+        if not is_current and cur["start_ms"] < last_seen < until_ms:
+            # Ended early via a later call (e.g. `recv` on an older bus without `member.busy_ended`);
+            # strict `>` avoids mistaking the `busy` call's own `last_seen_ms` after `mark_unreachable()`
+            # clears `away_until_ms` on an already-expired span.
             cur["ended_ms"] = last_seen
             cur["end_cause"] = "call"
         elif now >= until_ms:
