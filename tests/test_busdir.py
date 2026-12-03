@@ -274,3 +274,153 @@ def test_agenthex_writes_nothing_else_into_the_workspace(bus: Bus) -> None:
     assert f"{BUS_DIR}/{storemod.DB_FILE}" in written
     assert f"{BUS_DIR}/credentials/coder.token" in written
     assert all(name.startswith(f"{BUS_DIR}/") for name in written), sorted(written)
+
+
+# ---- joining by key alone (D82, I91)
+
+
+def _write_profile(directory: Path, role: str) -> Path:
+    path = directory / f"{role}.profile.json"
+    path.write_text(
+        json.dumps(
+            {
+                "role": role,
+                "platform": "codex",
+                "characteristics": "works from any directory",
+                "responsibilities": "whatever is asked",
+                "poll_interval": "5m",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_join_and_status_locate_bus_by_key_from_elsewhere(bus: Bus, elsewhere: Path) -> None:
+    profile = _write_profile(elsewhere, "coder")
+    code, joined = run(bus.clock, "join", "--as", "coder", "--profile", profile, "--key", bus.key)
+    assert code == 0 and joined["ok"] is True
+    assert joined["state"] == "accepted"
+    assert joined["bus"] == str(bus.dir.resolve())
+    assert joined["workspace"] == str(bus.workspace.resolve())
+
+    code, status = run(bus.clock, "join", "--status", joined["request"], "--key", bus.key)
+    assert code == 0 and status["ok"] is True
+    assert status["state"] == "accepted"
+    assert status["credential"] is not None
+    assert status["bus"] == str(bus.dir.resolve())
+    assert status["workspace"] == str(bus.workspace.resolve())
+
+    # Later member calls use the returned `--bus` path from outside the workspace.
+    code, roster = run(bus.clock, "--bus", joined["bus"], "roster", "--as", "coder")
+    assert code == 0 and roster["ok"] is True
+    assert [m["role"] for m in roster["members"]] == ["coder"]
+
+
+def test_join_by_key_ignores_another_bus_in_cwd(
+    clock: ManualClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_a = tmp_path / "project-a"
+    ws_b = tmp_path / "project-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+    monkeypatch.chdir(ws_a)
+    monkeypatch.delenv(busdir.ENV_BUS, raising=False)
+
+    profile = _write_profile(tmp_path, "coder")
+    code, joined = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
+    assert code == 0 and joined["ok"] is True
+    assert joined["bus"] == str(bus_b.dir.resolve())
+    assert joined["workspace"] == str(ws_b.resolve())
+    assert bus_a.sql("SELECT role FROM members") == []
+    assert [m["role"] for m in bus_b.sql("SELECT role FROM members")] == ["coder"]
+
+
+def test_join_by_key_follows_key_rotation_and_rejects_unknown_key(bus: Bus, elsewhere: Path) -> None:
+    old_key = bus.key
+    rotated = bus.call("key", "rotate")
+    new_key = rotated["key"]
+    profile = _write_profile(elsewhere, "coder")
+
+    code, out = run(bus.clock, "join", "--as", "coder", "--profile", profile, "--key", old_key)
+    assert (code, out["error"]["code"]) == (1, "bad_key")
+
+    code, out = run(bus.clock, "join", "--as", "coder", "--profile", profile, "--key", new_key)
+    assert code == 0 and out["ok"] is True
+    assert out["bus"] == str(bus.dir.resolve())
+
+
+def test_join_by_key_on_closed_bus_reports_bus_closed(bus: Bus, elsewhere: Path) -> None:
+    bus.call("close")
+    profile = _write_profile(elsewhere, "coder")
+    code, out = run(bus.clock, "join", "--as", "coder", "--profile", profile, "--key", bus.key)
+    assert (code, out["error"]["code"]) == (1, "bus_closed")
+
+
+def test_explicit_bus_flag_overrides_key_lookup(
+    clock: ManualClock, tmp_path: Path, elsewhere: Path
+) -> None:
+    ws_a = tmp_path / "ws-a"
+    ws_b = tmp_path / "ws-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+    profile = _write_profile(elsewhere, "coder")
+
+    code, out = run(clock, "--bus", bus_a.dir, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
+    assert (code, out["error"]["code"]) == (1, "bad_key")
+
+
+def test_key_lookup_is_read_only_for_unmatched_buses(
+    clock: ManualClock, tmp_path: Path, elsewhere: Path
+) -> None:
+    ws_a = tmp_path / "ws-a"
+    ws_b = tmp_path / "ws-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+    add_member(bus_a, "planner", poll_interval_ms=60_000)
+    # Advance past planner's poll_interval so settling bus_a would mutate it.
+    clock.advance(120_000)
+    # I48: compare the bytes of the store and any write-ahead log that existed before.
+    before = {
+        name: (bus_a.dir / name).read_bytes()
+        for name in (storemod.DB_FILE, f"{storemod.DB_FILE}-wal")
+        if (bus_a.dir / name).exists()
+    }
+
+    profile = _write_profile(elsewhere, "coder")
+    code, out = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
+    assert code == 0 and out["ok"] is True
+
+    after = {name: (bus_a.dir / name).read_bytes() for name in before}
+    assert after == before
+    wal = bus_a.dir / f"{storemod.DB_FILE}-wal"
+    if f"{storemod.DB_FILE}-wal" not in before and wal.exists():
+        assert wal.read_bytes() == b""
+
+
+def test_ambiguous_key_fails_and_explicit_bus_disambiguates(
+    clock: ManualClock, tmp_path: Path, elsewhere: Path
+) -> None:
+    ws_a = tmp_path / "dup-a"
+    ws_b = tmp_path / "dup-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+    with Store.open(bus_b.dir, clock=clock) as store:
+        with store.transaction():
+            store.run("UPDATE bus SET key_hash = ? WHERE id = 1", (identity.token_hash(bus_a.key),))
+
+    profile = _write_profile(elsewhere, "coder")
+    code, out = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_a.key)
+    assert (code, out["error"]["code"]) == (1, "ambiguous_key")
+
+    code, out = run(clock, "--bus", bus_b.dir, "join", "--as", "coder", "--profile", profile, "--key", bus_a.key)
+    assert code == 0 and out["ok"] is True
+    assert out["bus"] == str(bus_b.dir.resolve())

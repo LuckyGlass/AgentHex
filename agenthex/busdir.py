@@ -41,6 +41,76 @@ def resolve(start: Path | None, override: str | None) -> Path:
     )
 
 
+def _walk_up(start: Path | None) -> Path | None:
+    """The nearest bus walking up from `start`, or None when there is none."""
+    here = (start or Path.cwd()).resolve()
+    for candidate in (here, *here.parents):
+        if (candidate / BUS_DIR / storemod.DB_FILE).exists():
+            return candidate / BUS_DIR
+    return None
+
+
+def _key_hash_of(bus_dir: Path) -> str | None:
+    """Read a bus's key hash without writing or settling. None if unreadable."""
+    try:
+        store = storemod.Store.open(bus_dir, readonly=True)
+    except (HexError, OSError):
+        return None
+    try:
+        return str(store.bus()["key_hash"])
+    except Exception:
+        return None
+    finally:
+        store.close()
+
+
+def resolve_by_key(key: str, *, start: Path | None = None, override: str | None = None) -> Path:
+    """Locate a bus from its bus key (D82, I91).
+
+    An explicit `--bus` or `AGENTHEX_BUS` still wins. Otherwise every registered
+    bus (and any bus walking up from `start`, if not already registered) is checked
+    read-only against `key_hash` without settling or writing the registry.
+    """
+    if override or os.environ.get(ENV_BUS):
+        return resolve(start, override)
+
+    from agenthex import registry
+
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path | None) -> None:
+        if path is None or not (path / storemod.DB_FILE).exists():
+            return
+        resolved = path.resolve()
+        norm = os.path.normcase(str(resolved))
+        if norm not in seen:
+            seen.add(norm)
+            candidates.append(resolved)
+
+    for entry in registry.load()["buses"]:
+        raw = entry.get("bus_dir")
+        if raw:
+            add(Path(raw))
+    add(_walk_up(start))
+
+    wanted = identity.token_hash(key)
+    matches = [path for path in candidates if _key_hash_of(path) == wanted]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise HexError(
+            "ambiguous_key",
+            "More than one bus matches this key; pass --bus to choose one.",
+            {"buses": [str(m) for m in matches]},
+        )
+    raise HexError(
+        "bad_key",
+        "This key does not match any bus.",
+        {"hint": "a key is shown once, by `create` and by `key rotate`; pass --bus DIR if the bus is not registered"},
+    )
+
+
 def has_bus(workspace: Path) -> bool:
     return (workspace / BUS_DIR / storemod.DB_FILE).exists()
 
