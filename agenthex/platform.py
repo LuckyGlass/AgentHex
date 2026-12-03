@@ -28,10 +28,11 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import parse_qs, unquote, urlparse
 
 from agenthex import __version__, busdir, clock as clockmod, identity, registry, settling, store as storemod
@@ -647,6 +648,146 @@ class Platform:
         return destroy(workspace, confirm=confirm)
 
 
+_BANNER_UNICODE = "\u2b21\u25cf\u2500\u25cb"
+_ANSI = {
+    "bold": "1",
+    "underline": "4",
+    "green": "32",
+    "cyan": "36",
+    "gray": "90",
+}
+
+
+def _style(text: str, *names: str, color: bool) -> str:
+    if not color or not names or not text:
+        return text
+    codes = ";".join(_ANSI[name] for name in names)
+    return f"\x1b[{codes}m{text}\x1b[0m"
+
+
+def _supports_unicode(stream: TextIO) -> bool:
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    try:
+        _BANNER_UNICODE.encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
+
+
+def _resolve_terminal_style(stream: TextIO) -> tuple[bool, Callable[[], None] | None]:
+    """Return whether ANSI colour should be used on `stream`, and any Windows console restore."""
+    if os.environ.get("NO_COLOR"):
+        return False, None
+    try:
+        is_tty = bool(stream.isatty())
+    except Exception:
+        is_tty = False
+    if not is_tty:
+        return False, None
+    if os.name == "nt" and stream is sys.stdout:
+        from agenthex import monitor
+
+        return monitor._enable_vt()
+    return True, None
+
+
+def format_startup_banner(
+    address: str,
+    *,
+    version: str = __version__,
+    open_browser: bool = True,
+    color: bool = False,
+    unicode: bool = True,
+) -> str:
+    """Format the startup summary printed to the terminal once the platform is listening."""
+    mark = "\u2b21" if unicode else "*"
+    rule = "\u2500" * 45 if unicode else "-" * 45
+    status_live = "\u25cf running" if unicode else "running"
+    browser_text = "opened" if open_browser else "disabled (--no-open)"
+
+    header = (
+        f"  {_style(mark, 'bold', 'cyan', color=color)} "
+        f"{_style('AgentHex', 'bold', color=color)} "
+        f"{_style(f'v{version}', 'gray', color=color)}"
+    )
+    divider = f"  {_style(rule, 'gray', color=color)}"
+    panel_line = (
+        f"  {_style('Panel', 'gray', color=color)}    "
+        f"{_style(address, 'bold', 'underline', 'cyan', color=color)}"
+    )
+    status_line = (
+        f"  {_style('Status', 'gray', color=color)}   "
+        f"{_style(status_live, 'green', color=color)} "
+        f"{_style('(loopback only)', 'gray', color=color)}"
+    )
+    browser_line = (
+        f"  {_style('Browser', 'gray', color=color)}  "
+        f"{_style(browser_text, 'gray', color=color) if not open_browser else browser_text}"
+    )
+    hint_line = f"  {_style('Press Ctrl+C to stop.', 'gray', color=color)}"
+    return "\n".join(("", header, divider, panel_line, status_line, browser_line, "", hint_line, ""))
+
+
+def format_terminal_title(port: int) -> str:
+    """Format the concise terminal title shown while the platform is running."""
+    return f"AgentHex :{port}"
+
+
+def _write_osc_title(stream: TextIO, title: str) -> None:
+    try:
+        stream.write(f"\x1b]0;{title}\x07")
+        stream.flush()
+    except OSError:
+        pass
+
+
+def _set_terminal_title(title: str, stream: TextIO, *, vt: bool) -> Callable[[], None] | None:
+    """Set the terminal title on an interactive TTY, returning a callback that restores it."""
+    try:
+        is_tty = bool(stream.isatty())
+    except Exception:
+        is_tty = False
+    if not is_tty:
+        return None
+    if os.name == "nt":
+        previous: str | None = None
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            buf = ctypes.create_unicode_buffer(1024)
+            length = kernel32.GetConsoleTitleW(buf, len(buf))
+            if length > 0:
+                previous = buf.value
+            kernel32.SetConsoleTitleW(title)
+        except OSError:
+            pass
+        if vt:
+            _write_osc_title(stream, title)
+
+        def _restore_windows() -> None:
+            if previous is not None:
+                try:
+                    import ctypes
+
+                    ctypes.windll.kernel32.SetConsoleTitleW(previous)
+                except OSError:
+                    pass
+            if vt:
+                _write_osc_title(stream, previous or "")
+
+        return _restore_windows
+
+    _write_osc_title(stream, title)
+    return lambda: _write_osc_title(stream, "")
+
+
+def format_shutdown_notice(*, color: bool = False, unicode: bool = True) -> str:
+    """Format the single-line notice printed when the platform stops."""
+    prefix = "\u25cb " if unicode else ""
+    return f"  {_style(f'{prefix}AgentHex stopped.', 'gray', color=color)}"
+
+
 def serve(
     *,
     port: int = DEFAULT_PORT,
@@ -663,35 +804,55 @@ def serve(
     try:
         server = Server((HOST, port), Handler)
     except OSError:
-        import sys
-
         message = (
             f"AgentHex is already running, or something else holds port {port}. "
-            "Open the control panel of the platform that is running, or give another port with --port."
+            f"Open http://{HOST}:{port}/ if AgentHex is running there, or give another port with --port."
         )
         print(
             json.dumps({"ok": False, "error": {"code": "port_taken", "message": message, "details": {"port": port}}}),
             file=sys.stderr,
         )
         return 1
+    actual_port = int(server.server_address[1])
     server.platform = platform  # type: ignore[attr-defined]
     Handler.platform = platform  # type: ignore[assignment]
     keeper = Keeper(clock or SystemClock())
     stop = threading.Event()
-    thread = threading.Thread(target=keeper.loop, kwargs={"should_stop": stop, "port": port}, name="agenthex-clock", daemon=True)
+    thread = threading.Thread(
+        target=keeper.loop, kwargs={"should_stop": stop, "port": actual_port}, name="agenthex-clock", daemon=True
+    )
     thread.start()
-    address = f"http://{HOST}:{port}/"
-    if open_browser:
-        webbrowser.open(address)
+    address = f"http://{HOST}:{actual_port}/"
+    use_color, restore_console = _resolve_terminal_style(sys.stdout)
+    use_unicode = _supports_unicode(sys.stdout)
+    restore_title = _set_terminal_title(format_terminal_title(actual_port), sys.stdout, vt=use_color)
     try:
-        server.serve_forever(poll_interval=0.2)
-    except KeyboardInterrupt:
-        pass
+        print(
+            format_startup_banner(
+                address,
+                version=__version__,
+                open_browser=open_browser,
+                color=use_color,
+                unicode=use_unicode,
+            ),
+            flush=True,
+        )
+        if open_browser:
+            webbrowser.open(address)
+        try:
+            server.serve_forever(poll_interval=0.2)
+        except KeyboardInterrupt:
+            pass
     finally:
         stop.set()
         thread.join(timeout=5)
         server.server_close()
         clear_mark()
+        print(format_shutdown_notice(color=use_color, unicode=use_unicode), flush=True)
+        if restore_title is not None:
+            restore_title()
+        if restore_console is not None:
+            restore_console()
     return 0
 
 
