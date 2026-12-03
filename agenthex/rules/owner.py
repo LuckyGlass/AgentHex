@@ -224,9 +224,12 @@ def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
     if not members_by_id:
         return []
 
+    # Read-only opens of older buses do not migrate the events table (I57, I66).
+    has_detail = store.one("SELECT 1 FROM pragma_table_info('events') WHERE name = 'detail'") is not None
+    detail_col = "detail" if has_detail else "NULL AS detail"
     rows = store.all(
-        """
-        SELECT id, at_ms, kind, ref, actor_member_id, detail
+        f"""
+        SELECT id, at_ms, kind, ref, actor_member_id, {detail_col}
         FROM events
         WHERE actor_member_id IS NOT NULL
            OR kind IN ('member.busy', 'member.away', 'member.busy_ended',

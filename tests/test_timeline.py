@@ -323,3 +323,23 @@ def test_timeline_busy_expired_before_unreachable_stays_expired(bus: Bus, clock:
     assert coder_spans[0]["ended_at"] == coder_spans[0]["until_at"]
     assert coder_spans[0]["end_cause"] == "expired"
     assert coder_spans[0]["note"] == "long build"
+
+
+def test_timeline_readonly_handles_legacy_events_table_without_detail_column(
+    bus: Bus, clock: ManualClock
+) -> None:
+    """Older unmigrated buses lacking `events.detail` must still load timeline events read-only."""
+    add_member(bus, "alice", poll_interval_ms=60_000)
+    add_member(bus, "bob", poll_interval_ms=60_000)
+    bus.call("send", "--as", "alice", "--to", "bob", "--kind", "report", "--body", "legacy hello")
+
+    with Store.open(bus.dir, clock=clock) as store:
+        with store.transaction():
+            store.run("ALTER TABLE events DROP COLUMN detail")
+
+    before = _store_files(bus.dir)
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    assert any(ev["sender"] == "alice" for ev in tl["events"])
+    assert tl["busy"] == []
+    assert _store_files(bus.dir) == before
