@@ -128,6 +128,8 @@ def views(store: Store, now: int) -> list[dict[str, Any]]:
 def _tell(
     store: Store, now: int, wp_id: int, recipients: list[int], body: str, *, sender: int | None = None,
 ) -> None:
+    if sender is not None:
+        recipients = [r for r in recipients if r != sender]
     if not recipients:
         return
     if sender is None:
@@ -327,13 +329,13 @@ def _write_note(store: Store, now: int, wp_id: int, member_id: int, text: str) -
 def deliver(
     store: Store, now: int, *, actor: sqlite3.Row, wp_id: int, note: str | None = None
 ) -> dict[str, Any]:
-    """Hand the package over: `taken` becomes `delivered`. Only the assignee may.
+    """Hand the package over: `taken` becomes `delivered`, or updates an existing `delivered` package (D80).
 
-    Its delivery deadlines are ended. The requester is told, by a `report` in the
-    assignee's name. Returns `{"package": view}`.
+    Only the assignee may. Its delivery deadlines are ended. The requester is told,
+    by a `report` in the assignee's name. Returns `{"package": view}`.
     """
     row = require_assignee(store, wp_id, actor)
-    _require_state(row, TAKEN)
+    _require_state(row, TAKEN, DELIVERED)
     if note is not None:
         _require_text(note, "Note")
         _write_note(store, now, wp_id, actor["id"], note)
@@ -519,6 +521,16 @@ def _end_round(store: Store, now: int, row: sqlite3.Row) -> None:
     for recipient in store.recipients(msg["id"]):
         pending.cancel(store, pending.OFFER_DUE, f"{reference}:{recipient['member_id']}")
     pending.cancel(store, pending.OFFER_HARD_DUE, reference)
+    store.run(
+        """
+        UPDATE recipients SET withdrawn_ms = ?
+        WHERE msg_id = ? AND withdrawn_ms IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM receipts a WHERE a.msg_id = recipients.msg_id AND a.member_id = recipients.member_id
+          )
+        """,
+        (now, msg["id"]),
+    )
     messaging.close(store, now, msg["id"])
 
 
@@ -697,14 +709,17 @@ def _at_round(store: Store, wp_id: int, number: int) -> sqlite3.Row | None:
 
 @settling.rule(pending.OFFER_DUE)
 def offer_due(store: Store, now: int, ref: str) -> None:
-    """A member offered a package has not taken it by `offer_due`: warn it once.
+    """A member offered a package has not taken it by `offer_due`: warn it once unless `busy` (D81).
 
     `ref` is `<package>:<round>:<member>`. Nothing is sent when the round has ended,
-    the package is no longer in the round, or the member has taken it.
+    the package is no longer in the round, the member has taken it, or the member is `busy`.
     """
     wp_id, number, member_id = map(int, ref.split(":"))
     row = _at_round(store, wp_id, number)
     if row is None:
+        return
+    member = store.member(member_id)
+    if member is None or _busy(member, now):
         return
     msg = _offer_message(store, row)
     if msg is None or store.one(

@@ -225,21 +225,24 @@ def test_the_roster_shows_who_is_on_the_bus_with_their_profiles(bus, two):
 
 
 def test_the_members_are_told_who_joined_and_what_it_promises(bus, two):
-    bus.join(
+    req_id = bus.join(
         "writer",
         platform="zcode",
         characteristics="rewrites prose",
         responsibilities="the README",
         poll_interval="90s",
-    )
+    )["request"]
+    # The full profile is in the join-request; the admission notice is concise (D81).
+    req_body = bus.sql("SELECT body FROM messages WHERE id = ?", req_id)[0]["body"]
+    assert req_body.splitlines() == [
+        "writer asks to join the bus.",
+        "Platform: zcode",
+        "Characteristics: rewrites prose",
+        "Responsibilities: the README",
+        "Checks its inbox at least every 1m30s.",
+    ]
     for member in ("planner", "coder"):
-        assert notices_to(bus, member)[-1]["body"].splitlines() == [
-            "writer joined the bus.",
-            "Platform: zcode",
-            "Characteristics: rewrites prose",
-            "Responsibilities: the README",
-            "Checks its inbox at least every 1m30s.",
-        ]
+        assert notices_to(bus, member)[-1]["body"] == "writer joined the bus."
     assert notices_to(bus, "writer") == [], "a member is not told about itself"
 
 

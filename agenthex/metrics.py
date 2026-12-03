@@ -37,17 +37,18 @@ _BOUNDS = (clock.MINUTE, 5 * clock.MINUTE, 15 * clock.MINUTE)
 _WARNINGS = ("reply_overdue", "vote_overdue", "offer_overdue", "delivery_overdue")
 
 # An ask can emit several answers. Its latest answer is the single timing and
-# lateness sample, and its first hold is the single fetch sample.
+# lateness sample, and its first fetch (`ask.fetched` or `ask.held`) is the single
+# fetch-delay sample (I72, I90).
 _ASKS = """
     WITH asks AS (
         SELECT m.id, m.kind, m.created_ms, m.due_ms, m.sender_member_id,
                MIN(e.id) FILTER (WHERE e.kind = 'message.sent') AS sent_id,
                MAX(e.id) FILTER (WHERE e.kind = 'ask.answered') AS answer_id,
-               MIN(e.id) FILTER (WHERE e.kind = 'ask.held') AS first_hold_id,
+               MIN(e.id) FILTER (WHERE e.kind IN ('ask.held', 'ask.fetched')) AS first_fetch_id,
                MIN(e.id) FILTER (WHERE e.kind = 'message.withdrawn') AS withdrawn_id
         FROM events e
         JOIN messages m ON m.id = CAST(substr(e.ref, 5) AS INTEGER) AND e.ref = 'msg:' || m.id
-        WHERE e.kind IN ('message.sent', 'ask.answered', 'ask.held', 'message.withdrawn')
+        WHERE e.kind IN ('message.sent', 'ask.answered', 'ask.held', 'ask.fetched', 'message.withdrawn')
           AND m.answer_mode IS NOT NULL
         GROUP BY m.id
     )
@@ -328,10 +329,10 @@ def _figures(store: Store, now: int) -> dict[str, Any]:
     sent, by_kind = _ask_counts(store, settingsmod.load(store))
     waits, fetches = [], []
     for row in store.all(_ASKS + """
-        SELECT answer.at_ms - a.created_ms AS wait, first_hold.at_ms - a.created_ms AS fetch
+        SELECT answer.at_ms - a.created_ms AS wait, first_fetch.at_ms - a.created_ms AS fetch
         FROM asks a LEFT JOIN events answer ON answer.id = a.answer_id
-        LEFT JOIN events first_hold ON first_hold.id = a.first_hold_id
-        WHERE a.answer_id IS NOT NULL OR a.first_hold_id IS NOT NULL
+        LEFT JOIN events first_fetch ON first_fetch.id = a.first_fetch_id
+        WHERE a.answer_id IS NOT NULL OR a.first_fetch_id IS NOT NULL
     """):
         if row["wait"] is not None:
             waits.append(row["wait"])
@@ -356,12 +357,12 @@ def _figures(store: Store, now: int) -> dict[str, Any]:
     """)
     packages["taken_to_delivered"] = _durations(store, """
         WITH history AS (
-            SELECT kind, at_ms, MAX(id) FILTER (WHERE kind = 'package.taken') OVER (
+            SELECT kind, at_ms, MAX(id) FILTER (WHERE kind IN ('package.taken', 'package.rework')) OVER (
                 PARTITION BY ref ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-            ) AS taken_id
-            FROM events WHERE kind IN ('package.taken', 'package.delivered')
+            ) AS start_id
+            FROM events WHERE kind IN ('package.taken', 'package.rework', 'package.delivered')
         )
-        SELECT h.at_ms - taken.at_ms AS ms FROM history h JOIN events taken ON taken.id = h.taken_id
+        SELECT h.at_ms - start.at_ms AS ms FROM history h JOIN events start ON start.id = h.start_id
         WHERE h.kind = 'package.delivered'
     """)
     warnings = dict.fromkeys(_WARNINGS, 0)
@@ -519,7 +520,12 @@ def lock_spread(store: Store) -> list[dict[str, Any]]:
     """
     rows = store.all("""
         SELECT package_id, display_path FROM package_paths
-        WHERE locked_ms IS NOT NULL ORDER BY package_id, path_key
+        WHERE locked_ms IS NOT NULL
+           OR EXISTS (
+               SELECT 1 FROM events e
+               WHERE e.kind = 'lock.claimed' AND e.ref = 'package:' || package_paths.package_id
+           )
+        ORDER BY package_id, path_key
     """)
     if not rows:
         return []

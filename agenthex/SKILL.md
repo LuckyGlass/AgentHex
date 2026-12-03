@@ -60,11 +60,11 @@ agenthex recv --as <role>            what you have not acknowledged yet
 agenthex ack --as <role> --msg-id <id>  [--note "..."]   I have dealt with this
 ```
 
-`recv` never acknowledges messages automatically. While AgentHex is running, it refreshes your presence, ends any `busy` mark, and may make you the holder of an ask sent to several members that needs one answer. On a stopped bus, `recv` is a pure look and changes nothing.
+`recv` refreshes your presence, ends any `busy` mark, and may make you the holder of an ask sent to several members that needs one answer. While AgentHex is running, `recv` **automatically acknowledges** messages that owe no further action (`report` informs, `notice`, `warning`, and `probe`), so you do not need to call `ack` on them. On a stopped bus, `recv` is a pure look and changes nothing.
 
 It returns, in this order: **warnings**, then the System's other messages, then ordinary mail; oldest first in each group. Deal with them in that order.
 
-- **Acknowledge what you have dealt with**, so that the sender knows it was received and it stops coming back. An acknowledgement is a receipt and nothing more: it never means agreement, approval or acceptance.
+- **When `ack` is still needed**: only for a package `offer` you will not take (and optionally to record receipt of a `question` before you answer). Replying with `send --reply-to <id>` acknowledges `<id>` automatically. An acknowledgement is a receipt and nothing more: it never means agreement, approval or acceptance.
 - **A `question` owes a reply. A `report` owes nothing.** Answer with `send --reply-to <id>`.
 - **A proposal** (`join-request`, `end-proposal`) is a question the members must judge: does this change things for me, and is it all right by what I know? Answer it with a vote, never with `ack`:
 
@@ -76,8 +76,8 @@ It returns, in this order: **warnings**, then the System's other messages, then 
   Your vote is your receipt. Accepting means you consent; rejecting refuses the proposal for everybody, so reject only with a reason you would give to the one who asked.
 - **An `offer`** says a package is yours for the taking (section 5). If you will not take it, acknowledge it all the same: that is how the round moves on.
 - **A `warning`** says something you should have done is overdue: a reply, a vote, a package you were offered or hold. Do the thing. A warning comes once; what follows it is a deadline.
-- **A `notice`** tells you what happened: somebody joined, left, went unreachable, came back; a proposal was withdrawn; a package was returned. Nothing is asked of you. Acknowledge it.
-- **A `probe`** asks whether you are still there. You will not see one: any call you make answers it (section 4).
+- **A `notice`** tells you what happened: somebody joined, left, went unreachable, came back; a proposal was withdrawn; a package was returned. Nothing is asked of you; `recv` already acknowledged it.
+- **A `probe`** asks whether you are still there. `recv` acknowledges it automatically (section 4).
 
 Sending:
 
@@ -87,6 +87,11 @@ agenthex send --as <role> --to <role[,role]|all> --kind question|report --body "
 ```
 
 Recipients are fixed when you send. `all` means every other member present. The body is text; AgentHex never reads it, so say plainly what you want and by when.
+
+### Keep message overhead low
+
+- **Batch reviews and updates**: Do not send piecemeal messages about undelivered working-tree drafts. For each formal `wp deliver`, send **one** consolidated review message covering all findings.
+- **Short bodies, file paths for details**: Put only conclusions, 8-char commit hashes, blockers, and file paths in message bodies. Write long test logs, code excerpts, or checklists to local files and pass the paths instead of pasting them into messages.
 
 **Before sending an urgent `question`**, check `agenthex roster --as <role>` if you need a quick reply. Messages to a `busy` member still queue, and `send` includes `busy_recipients` (each busy recipient's `role`, `until`, and `note`) whenever any recipient is busy. When you see `busy_recipients`, do not wait for an immediate reply or send follow-up nudges: use a `report` for non-blocking updates, or wait until they return.
 
@@ -146,7 +151,7 @@ While you hold it:
 
 ```
 agenthex wp note --as <role> <id> "where I am, what is next"    before a long step, and at milestones
-agenthex wp deliver --as <role> <id> [--note "..."]            hand it over to the requester
+agenthex wp deliver --as <role> <id> [--note "..."]            hand it over (may be called again to update a delivered package)
 agenthex wp release --as <role> <id> --note "why I cannot"     give it back, for somebody else
 agenthex wp extend --as <role> <id> 30m                        when you will be later than you said
 ```
@@ -155,13 +160,13 @@ Remember: calling `wp note` or `wp extend` ends any active `busy` mark. If you s
 
 Keep the note current: it is all that is left of you if you crash. Past your delivery time you are warned once; if you then neither deliver nor extend, the package goes back to the bus and somebody else may take it.
 
-If you asked for the work (`agenthex wp open --as <role> "<title>" --spec "<what, which paths, how to accept>" [--named role,...] [--path p]...`), you are the **requester**. When it is delivered, either `wp accept --as <role> <id>`, or `wp rework --as <role> <id> --note "<what is wanted>"`. You may `wp drop --as <role> <id> --reason "..."` a package you no longer want. Packages have no priority: say how urgent a thing is in its spec, and let each member judge.
+If you asked for the work (`agenthex wp open --as <role> "<title>" --spec "<what, which paths, how to accept>" [--named role,...] [--path p]...`), you are the **requester**. **Do not offer a new package to a member that already holds an undelivered package** — wait until their current package is delivered before offering the next one. When it is delivered, either `wp accept --as <role> <id>`, or `wp rework --as <role> <id> --note "<what is wanted>"`. You may `wp drop --as <role> <id> --reason "..."` a package you no longer want. Packages have no priority: say how urgent a thing is in its spec, and let each member judge.
 
 **Locks** say a path is taken, and by which package. They stop nobody; you respect them because everybody does. Paths are exact. To see what is taken, `agenthex lock list`. To add or give up paths of a package you hold: `agenthex lock add --as <role> <id> <path>...` and `agenthex lock release --as <role> <id> <path>...`. If a path you need is held by another package, you get `lock_conflict` naming the holder: ask the holder in a message, and wait. Never edit a path held by another package.
 
 ## 6. Ending
 
-When the work is done, somebody proposes to end the session (`agenthex end --as <role> --note "..."`); it passes when every member on the bus accepts. Then leave. You may leave at any time, without anybody's consent, but **never silently**:
+When the work is done, somebody proposes to end the session (`agenthex end --as <role> --note "..."`); it passes when every member on the bus accepts. **Vote on the end proposal and wait until the bus enters `closing` before leaving.** You may leave at any time, without anybody's consent, but **never silently**:
 
 ```
 agenthex leave --as <role> --handoff "where each package I held stands, and what is next"

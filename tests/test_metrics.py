@@ -300,7 +300,7 @@ def test_package_events_and_delivery_and_offer_advice(bus: Bus) -> None:
     assert result["made_to_taken"]["p90_ms"] == SECOND
     assert result["taken_to_delivered"]["count"] == 3
     assert result["taken_to_delivered"]["median_ms"] == SECOND
-    assert result["taken_to_delivered"]["p90_ms"] == 2 * SECOND
+    assert result["taken_to_delivered"]["p90_ms"] == SECOND
     check_advice(bus, "offer_due", "too_short", "advice.too_short_share", 2, 1)
     check_advice(bus, "offer_hard_due", "too_short", "advice.too_short_share", 2, 1)
     check_advice(bus, "delivery_hard_due", "too_short", "advice.too_short_share", 2, 1)
@@ -416,3 +416,25 @@ def test_metrics_reads_an_old_bus_in_a_path_with_a_hash(tmp_path: Path, clock: c
     )
     with Store.open(bus.dir, clock=clock, readonly=True) as store:
         assert store.one("SELECT name FROM pragma_table_info('events') WHERE name = 'detail'") is None
+
+
+def test_fetch_delay_counts_direct_ask_fetched_and_lock_spread_persists_after_accept(bus: Bus) -> None:
+    add_regular_members(bus, "planner", "coder")
+    (bus.workspace / "pkg").mkdir()
+    (bus.workspace / "pkg" / "a.py").write_text("x", encoding="utf-8")
+    (bus.workspace / "pkg" / "b.py").write_text("y", encoding="utf-8")
+
+    # Direct ask: no hold is created, only ask.fetched; fetch_delay must still count it (I90).
+    ask_id = bus.send("planner", "coder", "Ready?")["msg_id"]
+    bus.tick(5 * SECOND)
+    assert bus.inbox("coder")[0]["msg_id"] == ask_id
+    bus.send("coder", "planner", "Yes", kind="report", reply_to=ask_id)
+    assert figures(bus)["asks"]["fetch_delay"]["count"] == 1
+    assert figures(bus)["asks"]["fetch_delay"]["median_ms"] == 5 * SECOND
+
+    # Lock spread stays visible after a package is accepted and releases its locks (I90).
+    wp_id = make(bus, "Work", "--named", "coder", "--path", "pkg/a.py")
+    package(bus, "take", "coder", wp_id)
+    package(bus, "deliver", "coder", wp_id)
+    package(bus, "accept", "planner", wp_id)
+    assert figures(bus)["locks"]["packages"] == [{"wp_id": wp_id, "files": 1, "folder_share": 0.5}]
