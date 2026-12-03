@@ -46,6 +46,7 @@
   const TIMELINE_SCALES = ["all", "24h", "1h", "5m", "custom"];
   const DEFAULT_TIMELINE_SCALE = "1h";
   const TIMELINE_SPANS = { "24h": DAY, "1h": HOUR, "5m": 5 * MINUTE };
+  const SECTION_DEFAULTS = { packages: true, locks: false, log: false };
 
   const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
 
@@ -946,6 +947,54 @@
     Resume.set(S.w, "timeline", payload);
   }
 
+  function isValidSectionsResume(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    for (const key of Object.keys(SECTION_DEFAULTS)) {
+      if (key in value && typeof value[key] !== "boolean") return false;
+    }
+    return true;
+  }
+
+  function loadSectionsResume(w) {
+    const saved = Resume.get(w, "sections", null, isValidSectionsResume);
+    const out = { ...SECTION_DEFAULTS };
+    if (saved !== null) {
+      for (const key of Object.keys(SECTION_DEFAULTS)) {
+        if (typeof saved[key] === "boolean") out[key] = saved[key];
+      }
+    }
+    return out;
+  }
+
+  function saveSectionsResume(S) {
+    Resume.set(S.w, "sections", { ...S.sections });
+  }
+
+  function applyCollapsibleSection(card, open) {
+    const toggle = $(".card-toggle", card);
+    const body = $(".card-body", card);
+    if (toggle === null || body === null) return;
+    attr(toggle, "aria-expanded", open ? "true" : "false");
+    flag(card, "collapsed", !open);
+    show(body, open);
+  }
+
+  function bindCollapsibleSections(S) {
+    for (const card of document.querySelectorAll(".card.collapsible[data-collapsible]")) {
+      const name = card.dataset.collapsible;
+      if (!(name in SECTION_DEFAULTS)) continue;
+      applyCollapsibleSection(card, S.sections[name]);
+      const toggle = $(".card-toggle", card);
+      if (toggle === null) continue;
+      toggle.addEventListener("click", () => {
+        const next = !S.sections[name];
+        S.sections[name] = next;
+        applyCollapsibleSection(card, next);
+        saveSectionsResume(S);
+      });
+    }
+  }
+
   function newBus(w) {
     return {
       w,
@@ -954,6 +1003,7 @@
       timeline: [],             // the full stream of minimal events for the timeline (D74)
       timelineLoaded: false,
       tl: loadTimelineResume(w),
+      sections: loadSectionsResume(w),
       byId: new Map(),
       extra: new Map(),         // messages outside the loaded window, fetched one at a time for the drawer
       limit: LOG_LIMIT,
@@ -1037,6 +1087,7 @@
         poller.kick();
       }
     });
+    bindCollapsibleSections(S);
     bindTimelineControls(S);
   }
 
