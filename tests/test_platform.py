@@ -1222,9 +1222,9 @@ def test_set_terminal_title_skips_non_tty_and_restores_on_tty(monkeypatch: pytes
     monkeypatch.setattr(platform.os, "name", "posix")
     restore = platform._set_terminal_title("AgentHex :7364", tty, vt=True)
     assert restore is not None
-    assert tty.getvalue() == "\x1b]0;AgentHex :7364\x07"
+    assert tty.getvalue() == "\x1b[22;0t\x1b]0;AgentHex :7364\x07"
     restore()
-    assert tty.getvalue() == "\x1b]0;AgentHex :7364\x07\x1b]0;\x07"
+    assert tty.getvalue() == "\x1b[22;0t\x1b]0;AgentHex :7364\x07\x1b[23;0t"
 
 
 def test_serve_prints_url_banner_on_start_and_notice_on_stop(

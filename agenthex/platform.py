@@ -728,14 +728,18 @@ def format_startup_banner(
     return "\n".join(("", header, divider, panel_line, status_line, browser_line, "", hint_line, ""))
 
 
+_OSC_TITLE_PUSH = "\x1b[22;0t"
+_OSC_TITLE_POP = "\x1b[23;0t"
+
+
 def format_terminal_title(port: int) -> str:
     """Format the concise terminal title shown while the platform is running."""
     return f"AgentHex :{port}"
 
 
-def _write_osc_title(stream: TextIO, title: str) -> None:
+def _write_terminal(stream: TextIO, sequence: str) -> None:
     try:
-        stream.write(f"\x1b]0;{title}\x07")
+        stream.write(sequence)
         stream.flush()
     except OSError:
         pass
@@ -763,7 +767,8 @@ def _set_terminal_title(title: str, stream: TextIO, *, vt: bool) -> Callable[[],
         except OSError:
             pass
         if vt:
-            _write_osc_title(stream, title)
+            prefix = "" if previous is not None else _OSC_TITLE_PUSH
+            _write_terminal(stream, f"{prefix}\x1b]0;{title}\x07")
 
         def _restore_windows() -> None:
             if previous is not None:
@@ -774,12 +779,15 @@ def _set_terminal_title(title: str, stream: TextIO, *, vt: bool) -> Callable[[],
                 except OSError:
                     pass
             if vt:
-                _write_osc_title(stream, previous or "")
+                if previous is not None:
+                    _write_terminal(stream, f"\x1b]0;{previous}\x07")
+                else:
+                    _write_terminal(stream, _OSC_TITLE_POP)
 
         return _restore_windows
 
-    _write_osc_title(stream, title)
-    return lambda: _write_osc_title(stream, "")
+    _write_terminal(stream, f"{_OSC_TITLE_PUSH}\x1b]0;{title}\x07")
+    return lambda: _write_terminal(stream, _OSC_TITLE_POP)
 
 
 def format_shutdown_notice(*, color: bool = False, unicode: bool = True) -> str:
