@@ -172,7 +172,16 @@ def test_the_lookups_answer_on_a_stopped_bus_and_change_nothing(bus: Bus, clock:
     code, out = call(bus, "join", "--status", request, "--key", bus.key)
     assert (code, out) == (
         0,
-        {"ok": True, "request": request, "state": "accepted", "role": "planner", "credential": None, "reason": None},
+        {
+            "ok": True,
+            "request": request,
+            "state": "accepted",
+            "role": "planner",
+            "credential": None,
+            "reason": None,
+            "bus": str(bus.dir),
+            "workspace": str(bus.workspace.resolve()),
+        },
     )
 
     assert unchanged(before, store_files(bus.dir))

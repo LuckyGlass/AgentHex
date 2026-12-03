@@ -44,10 +44,16 @@ def resolve(start: Path | None, override: str | None) -> Path:
 
 def _walk_up(start: Path | None) -> Path | None:
     """The nearest bus walking up from `start`, or None when there is none."""
-    here = (start or Path.cwd()).resolve()
+    try:
+        here = (start or Path.cwd()).resolve()
+    except OSError:
+        return None
     for candidate in (here, *here.parents):
-        if (candidate / BUS_DIR / storemod.DB_FILE).exists():
-            return candidate / BUS_DIR
+        try:
+            if (candidate / BUS_DIR / storemod.DB_FILE).exists():
+                return candidate / BUS_DIR
+        except OSError:
+            continue
     return None
 
 
@@ -81,9 +87,14 @@ def resolve_by_key(key: str, *, start: Path | None = None, override: str | None 
     seen: set[str] = set()
 
     def add(path: Path | None) -> None:
-        if path is None or not (path / storemod.DB_FILE).exists():
+        if path is None:
             return
-        resolved = path.resolve()
+        try:
+            if not (path / storemod.DB_FILE).exists():
+                return
+            resolved = path.resolve()
+        except OSError:
+            return
         norm = os.path.normcase(str(resolved))
         if norm not in seen:
             seen.add(norm)

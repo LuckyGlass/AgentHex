@@ -452,3 +452,33 @@ def test_key_lookup_skips_unopenable_sqlite_candidate(
     code, out = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
     assert code == 0 and out["ok"] is True
     assert out["bus"] == str(bus_b.dir.resolve())
+
+
+def test_key_lookup_skips_inaccessible_candidate_path(
+    clock: ManualClock, tmp_path: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_a = tmp_path / "inaccessible-a"
+    ws_b = tmp_path / "accessible-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+
+    real_exists = Path.exists
+    blocked = str(bus_a.dir / storemod.DB_FILE)
+
+    def guarded_exists(self: Path) -> bool:
+        if str(self) == blocked:
+            raise PermissionError("permission denied")
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", guarded_exists)
+
+    profile = _write_profile(elsewhere, "coder")
+    code, joined = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
+    assert code == 0 and joined["ok"] is True
+    assert joined["bus"] == str(bus_b.dir.resolve())
+
+    code, status = run(clock, "join", "--status", joined["request"], "--key", bus_b.key)
+    assert code == 0 and status["ok"] is True
+    assert status["bus"] == str(bus_b.dir.resolve())
