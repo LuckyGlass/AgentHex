@@ -168,3 +168,103 @@ def test_timeline_stays_consistent_when_a_member_joins_during_the_read(bus: Bus)
     # The next snapshot must include the fully admitted member's message.
     with Store.open(bus.dir, readonly=True) as store:
         assert any(event["sender"] == "bob" for event in owner.timeline(store, store.now)["events"])
+
+
+def test_timeline_busy_spans_active_ended_and_expired(bus: Bus, clock: ManualClock) -> None:
+    """Timeline exposes active, early-ended, expired, and ejected busy spans with notes (D77, I88)."""
+    add_member(bus, "coder", poll_interval_ms=60_000)
+    add_member(bus, "reviewer", poll_interval_ms=60_000)
+
+    # 1. Active busy span with note.
+    clock.advance(10_000)
+    res1 = bus.call("busy", "--as", "coder", "15m", "--note", "implementing parser")
+    assert res1["note"] == "implementing parser"
+
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    assert len(tl["busy"]) == 1
+    span = tl["busy"][0]
+    assert span["role"] == "coder"
+    assert span["note"] == "implementing parser"
+    assert span["ended_at"] is None
+    assert span["end_cause"] is None
+    assert span["capped"] is False
+
+    # 2. Early end via a pure `recv` call records `member.busy_ended` with exact time.
+    clock.advance(5 * 60_000)
+    bus.call("recv", "--as", "coder")
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    assert len(tl["busy"]) == 1
+    span = tl["busy"][0]
+    assert span["ended_at"] is not None
+    assert span["ended_at"] != span["until_at"]
+    assert span["end_cause"] == "call"
+    assert span["note"] == "implementing parser"
+
+    # 3. Natural expiration after `until`.
+    clock.advance(60_000)
+    bus.call("busy", "--as", "coder", "10m", "--note", "running full suite")
+    clock.advance(12 * 60_000)
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    assert len(tl["busy"]) == 2
+    expired = tl["busy"][1]
+    assert expired["ended_at"] == expired["until_at"]
+    assert expired["end_cause"] == "expired"
+    assert expired["note"] == "running full suite"
+
+    # 4. Ejected while busy closes with cause `ejected`.
+    bus.call("busy", "--as", "reviewer", "20m", "--note", "deep review")
+    clock.advance(3 * 60_000)
+    bus.call("admin", "eject", "reviewer", "--reason", "stuck", "--confirm", "reviewer")
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    rev_spans = [s for s in tl["busy"] if s["role"] == "reviewer"]
+    assert len(rev_spans) == 1
+    assert rev_spans[0]["ended_at"] is not None
+    assert rev_spans[0]["end_cause"] == "ejected"
+    assert rev_spans[0]["note"] == "deep review"
+
+
+def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: ManualClock) -> None:
+    """Older buses with `member.away` and no `member.busy_ended` still infer busy spans cleanly (I88)."""
+    add_member(bus, "coder", poll_interval_ms=60_000)
+    add_member(bus, "reviewer", poll_interval_ms=60_000)
+
+    with Store.open(bus.dir, clock=clock) as store:
+        with store.transaction():
+            coder_id = int(store.one("SELECT id FROM members WHERE role = 'coder'")["id"])
+            t0 = store.now
+            # Legacy finished away event followed by a later message event from coder.
+            store.run(
+                "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
+                (t0, "member.away", f"member:{coder_id}", coder_id, json.dumps({"until_ms": t0 + 600_000, "capped": False})),
+            )
+            store.run(
+                "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
+                (t0 + 180_000, "message.sent", "msg:999", coder_id, None),
+            )
+            # Legacy active away event without `note` in detail, inheriting `members.away_note`.
+            rev_id = int(store.one("SELECT id FROM members WHERE role = 'reviewer'")["id"])
+            until2 = t0 + 900_000
+            store.run(
+                "UPDATE members SET away_until_ms = ?, away_note = ? WHERE id = ?",
+                (until2, "legacy active note", rev_id),
+            )
+            store.run(
+                "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
+                (t0 + 60_000, "member.away", f"member:{rev_id}", rev_id, json.dumps({"until_ms": until2, "capped": True})),
+            )
+
+    clock.advance(240_000)
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+
+    by_role = {s["role"]: s for s in tl["busy"]}
+    assert by_role["coder"]["end_cause"] == "call"
+    assert by_role["coder"]["ended_at"] is not None
+    assert by_role["reviewer"]["ended_at"] is None
+    assert by_role["reviewer"]["end_cause"] is None
+    assert by_role["reviewer"]["note"] == "legacy active note"
+    assert by_role["reviewer"]["capped"] is True

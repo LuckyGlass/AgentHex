@@ -23,6 +23,7 @@ MEMBER_EJECTED = "member.ejected"
 MEMBER_UNREACHABLE = "member.unreachable"
 MEMBER_BACK = "member.back"
 MEMBER_BUSY = "member.busy"
+MEMBER_BUSY_ENDED = "member.busy_ended"
 
 # Messages.
 MESSAGE_SENT = "message.sent"

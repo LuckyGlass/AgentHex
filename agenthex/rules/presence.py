@@ -54,6 +54,26 @@ def open_probes(store: Store, member_id: int) -> list[sqlite3.Row]:
     )
 
 
+def record_busy_ended(
+    store: Store, now: int, member: sqlite3.Row | None, *, cause: str
+) -> None:
+    """Record that an active `busy` mark ended before its declared `until` (D77, I88)."""
+    if member is None:
+        return
+    until = member["away_until_ms"]
+    if until is None or int(until) <= now:
+        return
+    member_id = int(member["id"])
+    events.record(
+        store,
+        now,
+        events.MEMBER_BUSY_ENDED,
+        f"member:{member_id}",
+        member_id,
+        detail={"cause": cause},
+    )
+
+
 def touch(store: Store, now: int, member_id: int) -> None:
     """The first step of a settling made for a member: its call is the proof of life.
 
@@ -63,6 +83,7 @@ def touch(store: Store, now: int, member_id: int) -> None:
     row = store.member(member_id)
     if row is None:
         return
+    record_busy_ended(store, now, row, cause="call")
     if row["state"] == UNREACHABLE:
         store.run("UPDATE members SET state = ? WHERE id = ?", (PRESENT, member_id))
         events.record(store, now, events.MEMBER_BACK, f"member:{member_id}", member_id)
@@ -189,13 +210,16 @@ def busy(
         "UPDATE members SET away_until_ms = ?, away_note = ? WHERE id = ?",
         (until, note, int(actor["id"])),
     )
+    detail: dict[str, Any] = {"until_ms": until, "capped": duration_ms > cap}
+    if note is not None:
+        detail["note"] = note
     events.record(
         store,
         now,
         events.MEMBER_BUSY,
         f"member:{int(actor['id'])}",
         int(actor["id"]),
-        detail={"until_ms": until, "capped": duration_ms > cap},
+        detail=detail,
     )
     arm_quiet(store, now, int(actor["id"]))
     return {
