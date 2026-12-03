@@ -208,6 +208,17 @@ def send(
     }
     if mode is not None:
         out["answer"] = mode
+    busy_recipients = [
+        {
+            "role": str(m["role"]),
+            "until": clockmod.iso(int(m["away_until_ms"])),
+            "note": m["away_note"],
+        }
+        for m in receivers
+        if _busy(m, now)
+    ]
+    if busy_recipients:
+        out["busy_recipients"] = busy_recipients
     if ask is not None and _settle_answer(store, now, actor, ask):
         out["settled"] = int(ask["id"])
     return out
@@ -525,14 +536,15 @@ def _to_warn(store: Store, ask: sqlite3.Row) -> list[int]:
 
 @settling.rule(pending.ASK_DUE)
 def ask_due(store: Store, now: int, ref: str) -> None:
-    """An ask is overdue: warn, once, each member that owes an answer and has not given it."""
+    """An ask is overdue: warn, once, each non-busy member that owes an answer and has not given it (D76)."""
     ask = _open_ask(store, ref)
     if ask is None:
         return
     ask_id = int(ask["id"])
     from_role = messaging.role_of(store, ask["sender_member_id"])
     for member_id in _to_warn(store, ask):
-        if _live(store, member_id):
+        member = store.member(member_id)
+        if member is not None and member["state"] in LIVE_STATES and not _busy(member, now):
             messaging.warn(
                 store,
                 now,

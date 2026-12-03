@@ -421,3 +421,42 @@ def test_a_late_answer_to_a_withdrawn_ask_travels_as_a_message(bus: Bus) -> None
     assert "settled" not in late
     # The ask is over; the words are still worth reading.
     assert kinds(inbox(bus, "planner")) == ["notice", "report"]
+
+
+def test_sending_to_a_busy_member_reports_busy_recipients_without_blocking(bus: Bus) -> None:
+    members(bus, "planner", "coder", "reviewer")
+    plain = bus.send("planner", "coder", "Ready?")
+    assert "busy_recipients" not in plain
+
+    busy_info = bus.call("busy", "--as", CODER, "20m", "--note", "implementing package 1")
+    expected = [{"role": CODER, "until": busy_info["busy_until"], "note": "implementing package 1"}]
+
+    sent_q = bus.send("planner", CODER, "Can you check this?", kind="question")
+    assert sent_q["busy_recipients"] == expected
+
+    sent_all = bus.send("planner", "all", "Heads up.", kind="report")
+    assert sent_all["busy_recipients"] == expected
+
+    # Once the busy window has passed, senders are no longer told the member is busy.
+    bus.tick(20 * MINUTE)
+    after = bus.send("planner", CODER, "Back yet?", kind="report")
+    assert "busy_recipients" not in after
+
+
+def test_a_busy_member_is_not_warned_when_an_ask_is_overdue(bus: Bus) -> None:
+    members(bus, "planner", "coder", "reviewer")
+    bus.call("busy", "--as", CODER, "20m", "--note", "implementing package 1")
+    ask = bus.send("planner", "coder,reviewer", "Does the parser build for you?")["msg_id"]
+
+    bus.tick(10 * MINUTE)  # due passes while coder is busy and reviewer is not
+    reviewer_mail = inbox(bus, "reviewer")
+    assert kinds(reviewer_mail) == ["warning", "question"]
+    assert reviewer_mail[0]["about"] == about(ask)
+    # Only reviewer was warned; coder was busy so no reply_overdue warning was issued for it (D76).
+    assert len(events(bus, "warning.issued")) == 1
+
+    bus.tick(5 * MINUTE)  # hard_due still withdraws the unanswered ask and tells the sender
+    assert closed(bus, ask)["outcome"] == "withdrawn"
+    assert kinds(inbox(bus, "planner")) == ["notice"]
+    # When coder returns after the ask was withdrawn, no stale reply_overdue warning sits in its inbox.
+    assert inbox(bus, CODER) == []
