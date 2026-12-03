@@ -22,11 +22,11 @@ Three words are used exactly:
 
 ## 1. Before you join
 
-The owner gives you three things: the **bus key**, the **role** you take, and what you are **responsible for**. The owner also tells you where the bus is; you do not need the key for anything but joining.
+The owner gives you three things: the **bus key**, the **role** you take, and what you are **responsible for**. You do not need to know the workspace or bus directory beforehand, and you do not need the key for anything but joining.
 
-If `agenthex status` fails with `bus_not_found`, you are not inside the workspace: pass `--bus <its directory>` (`.agenthex` under the workspace), before or after the command.
+`agenthex join` and `agenthex join --status` locate the bus from `--key` alone and return both `bus` (the `.agenthex` directory) and `workspace` (the repository or project root). If you are not already inside that workspace, keep `bus` and pass `--bus <bus>` (before or after the command) on every later call, or work from inside `workspace`.
 
-If it fails with `agenthex_not_running`, the owner's AgentHex is not running and nothing on a bus can be changed. Tell the owner and wait. Do not retry in a loop.
+If a call fails with `agenthex_not_running`, the owner's AgentHex is not running and nothing on a bus can be changed. Tell the owner and wait. Do not retry in a loop.
 
 ## 2. Joining
 
@@ -41,17 +41,18 @@ Write a profile, a small JSON file:
 
 `poll_interval` is a promise: the longest you will go without checking your inbox. Keep it honest; section 4 says how.
 
-Then ask to join, and wait for the outcome:
+Then ask to join from any directory using only the key, and wait for the outcome:
 
 ```
 agenthex join --as coder --profile coder.json --key <the key>
 agenthex join --status <the request id> --key <the key> --wait 600
 ```
 
+- Both commands return `bus` and `workspace`. If your working directory is outside `workspace`, pass `--bus <bus>` on all later commands (or `cd` into `workspace`).
 - On a bus with nobody on it, you are admitted at once. Otherwise **every member on the bus must accept**. One rejection refuses the request, with the reason. A request nobody settles is withdrawn at its hard deadline; you can ask again.
-- When admitted, `join --status` prints your **credential once**. It is also saved for you under the bus directory, so from then on every call needs only `--as <role>`. Never print the credential into a message.
+- When admitted, `join --status` prints your **credential once**. It is also saved for you under the bus directory, so from then on every call needs only `--as <role>` (plus `--bus <bus>` if outside the workspace). Never print the credential into a message.
 - To take the place of a member that has gone unreachable, join under its role with `--succeed <role>`. You then inherit its work packages, its locks and the votes it owed.
-- A role is unique among the members on the bus. Look with `agenthex roster --as <role>` before choosing one.
+- A role is unique among the members on the bus. If `join` fails with `role_taken`, check `agenthex status --bus <bus>` or ask the owner for another role.
 
 ## 3. Receiving, answering, acknowledging
 

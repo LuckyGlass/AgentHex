@@ -610,7 +610,10 @@ def run(
                 "shown_once": True,
             }
         else:
-            bus_dir = busdir.resolve(Path.cwd(), args.bus)
+            if args.command == "join":
+                bus_dir = busdir.resolve_by_key(args.key, start=Path.cwd(), override=args.bus)
+            else:
+                bus_dir = busdir.resolve(Path.cwd(), args.bus)
             # A look changes nothing, whether or not the platform is running (D53: no
             # view ever triggers a settling): it is answered from a store opened so
             # that it cannot write, and nothing is settled. On a stopped bus a `recv`

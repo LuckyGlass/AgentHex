@@ -344,6 +344,8 @@ The request becomes a proposal from the System: a system message of kind `join-r
 
 The applicant learns the outcome by `join --status <id>`: `pending`, `accepted` (the credential is returned once), `refused` (with the reason), or `withdrawn`.
 
+Unless `--bus` or `AGENTHEX_BUS` is given, `join` and `join --status` locate the bus from `--key` alone by matching its hash read-only across registered buses (and any bus found walking up from the current directory), and both return `bus` and `workspace` so a joining agent needs no working directory beforehand to join or to make later calls (D83, I92).
+
 A proposal that is settled, by passing or by being refused, leaves the inbox of every member, including those who had not voted. They are not told: there is nothing for them to unlearn (I06).
 
 ### 8.3 Credentials
@@ -643,7 +645,7 @@ The contract is the command line, its JSON output and the bus-directory conventi
 
 - One executable, `agenthex`, on `PATH`.
 - Every command prints UTF-8 JSON. Exit codes: 0 success, 1 failure, 2 bad arguments. A failure prints `{"ok": false, "error": {"code", "message", "details"}}`. Errors are data.
-- Commands find the bus by walking up from the current directory; `--bus DIR` and an environment variable override.
+- Commands find the bus by walking up from the current directory; `--bus DIR` and an environment variable override. For `join` and `join --status`, when neither `--bus` nor `AGENTHEX_BUS` is given, `--key` locates the bus across registered buses (and the current directory's bus, if any) without needing the working directory beforehand (D83, I92).
 - A member passes `--as ROLE` on every call. Its credential is read from the file saved at admission.
 - A call that would change something fails with `agenthex_not_running`, and changes nothing, while AgentHex is not running; `recv` and the lookups still answer (section 6.4).
 - A command that changes a package returns the package whole.
@@ -659,8 +661,8 @@ The contract is the command line, its JSON output and the bus-directory conventi
 | | `admin eject <role> --reason "..."` | removes a member; confirmation |
 | | `close` | puts the bus into `closing` |
 | | `destroy` | control panel only; a closed bus; a second confirmation |
-| Applicant | `join --as ROLE --profile FILE --key KEY [--succeed ROLE]` | starts a join request |
-| | `join --status <id> --key KEY [--wait <sec>]` | the outcome; returns the credential once |
+| Applicant | `join --as ROLE --profile FILE --key KEY [--succeed ROLE]` | starts a join request; locates the bus from `--key` alone unless `--bus` or `AGENTHEX_BUS` is given, and returns `bus` and `workspace` (D83) |
+| | `join --status <id> --key KEY [--wait <sec>]` | the outcome; locates the bus from `--key` alone, returns the credential once, plus `bus` and `workspace` (D83) |
 | Member | `send --to <role[,role]|all> --kind <kind> [--answer one|each]` | `--body` or `--stdin`; `--reply-to`, `--tag`, `--due` |
 | | `recv [--wait <sec>] [--limit <n>]` | what has not been acknowledged, in the order of section 7.5 |
 | | `ack <msg_id> [--note "..."]` | idempotent; refused for anyone who is not a recipient |
@@ -961,6 +963,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D80 | Re-delivering a delivered package | The assignee of a `delivered` package may call `wp deliver` again (with an optional `--note`) to update the delivery and notify the requester without waiting for `wp rework`. | agreed, 2026-12-03 |
 | D81 | Reducing bus noise and false warnings | Package lifecycle notifications omit the acting member itself; ending an offer round withdraws unacknowledged offer recipients; `offer_overdue` warnings are skipped for recipients currently `busy` (consistent with D76); admission notices announce the join concisely without repeating the full profile already sent in the `join-request`. | agreed, 2026-12-03 |
 | D82 | The current-time marker keeps its place | On the bus panel's timeline, `now` sits at a fixed distance from the right end on every scale but `custom`, with the future to its right: the dashed part of an active `busy` is visible there, and `now` does not jump when a `busy` is declared or ends. | agreed, 2026-12-03 |
+| D83 | Joining by key alone | `join` and `join --status` locate the bus from `--key` alone (searching registered buses read-only, plus any bus walking up from the current directory, unless `--bus` or `AGENTHEX_BUS` is explicitly given) and return `bus` and `workspace` so the member needs no working directory beforehand to join or to make later calls. | agreed, 2026-12-03 |
 
 ### 21.2 Led: implementation decisions
 
@@ -1059,6 +1062,7 @@ Taken on the owner's delegation (D61). Each is built on as if agreed. Any of the
 | I89 | `member.busy` events include `note` in `detail` when given, and clearing an active `busy` mark (`away_until_ms > now`) on member return (`touch`), `leave`, `replace`, or `eject` appends `member.busy_ended` (`detail: {"cause": ...}` — `"call"`, `"left"`, `"replaced"`, `"ejected"`). `GET /api/bus/timeline` returns a `busy` array alongside `events` from one read-only SQLite transaction without settling; each span carries `id`, `role`, `started_at`, `until_at`, `ended_at`, `end_cause`, `note`, and `capped`. Historical `member.busy` / `member.away` events without a matching `member.busy_ended` infer an early end from the member's next recorded event, departure, or cleared `away_until_ms` with `last_seen_ms` before `until_ms` (retaining that early end even after `now` passes `until_ms`), and if still active on the member row, inherit `members.away_note` when the event omitted `note`. | 8.4, 16.2, 16.4 |
 | I90 | In `metrics.py`, `asks.fetch_delay` counts the first `ask.fetched` or `ask.held` event (completing I72); `packages.taken_to_delivered` measures each delivery from its latest preceding `package.taken` or `package.rework` event so rework rounds are not inflated by the initial take; `lock_spread` evaluates packages that currently hold locks or ever claimed locks (`lock.claimed`), so closed buses retain their lock-spread figures and directory-lock advice. | 16.3 |
 | I91 | A live window (every scale but `custom`) ends at `now` plus a headroom that depends on the scale alone (D82). A preset (`24h`, `1h`, `5m`) shows its whole span before `now`, so no history is lost to the headroom, and `all` runs from the first event. The headroom is three seventeenths of what lies before `now`, which puts `now` at 85% of the window's width (the place the owner chose after seeing it at 70%), and never more than one hour, so that the wider scales and an old bus under `all` keep their width for what has happened (`24h`: `now` at 96%; under `all` it reaches that 85% only while the bus is younger than about 340 minutes). The bounds do not depend on busy periods: the declared end of an active `busy` does not widen the window, and its dashed part is cut at the right edge when it is longer than the headroom, the tooltip still giving the whole range. `last`, the latest moment that has happened, reaches `now` for a `busy` in progress and never its declared end, so *Jump to latest* lands on the present. Choosing `custom` from a live scale freezes the window as shown, headroom included. | 16.2, 16.4 |
+| I92 | Key-based bus lookup (`busdir.resolve_by_key`) opens each registered bus read-only without settling or writing the registry, compares `key_hash`, deduplicates any bus found walking up from `cwd`, fails with `ambiguous_key` if more than one bus matches and `bad_key` if none matches. Explicit `--bus` or `AGENTHEX_BUS` still overrides key lookup. | 8.2, 14.1 |
 
 ### 21.3 Open until the pilot
 

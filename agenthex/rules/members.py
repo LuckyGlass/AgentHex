@@ -228,13 +228,14 @@ def join(
         recipient_ids=voters,
         data={"role": role, "profile": kept, "succeed": predecessor_id},
     )
+    bus_info = {"bus": str(store.path.parent), "workspace": str(store.bus()["workspace"])}
     if not voters:
         # Nobody is asked: the first member needs no votes, and nor does the only
         # successor of a bus where nobody else is present.
         _passed(store, now, _proposal(store, msg_id), None)
-        return {"request": msg_id, "state": "accepted", "role": role}
+        return {"request": msg_id, "state": "accepted", "role": role, **bus_info}
     _start(store, now, msg_id, voters)
-    return {"request": msg_id, "state": "pending", "role": role}
+    return {"request": msg_id, "state": "pending", "role": role, **bus_info}
 
 
 def _succeeded(store: Store, succeed: str, role: str) -> sqlite3.Row:
@@ -299,6 +300,8 @@ def join_status(
         "role": data.get("role"),
         "credential": credential,
         "reason": data.get("reason"),
+        "bus": str(store.path.parent),
+        "workspace": str(store.bus()["workspace"]),
     }
     if accepted and not may_show and store.member(member_id) is not None:
         # Said only when it is so, so that a look on a stopped bus answers as a call does.
