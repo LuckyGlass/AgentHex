@@ -14,6 +14,17 @@ function helper(name, bindings = {}) {
     ...Object.values(bindings));
 }
 
+/** A constant as shipped: a bare number, or `HOUR` in milliseconds. */
+function duration(name, MINUTE) {
+  const match = source.match(new RegExp('\\bconst ' + name + ' = ([\\w.]+);'));
+  assert.ok(match, 'Missing constant: ' + name);
+  return match[1] === 'HOUR' ? 60 * MINUTE : Number(match[1]);
+}
+
+function close(a, b) {
+  return Math.abs(a - b) < 1e-6;
+}
+
 test('SVG overlays hide and reappear through the hidden attribute', () => {
   const attrs = new Set();
   const svg = {
@@ -80,32 +91,70 @@ test('busyBarSegments splits active busy into solid elapsed and dashed planned s
   assert.equal(busyBarSegments(endedSpan, 3000, 2500, 5000), null);
 });
 
-test('timelineBounds reserves right-side headroom for active busy without changing preset span', () => {
+test('timelineBounds keeps now in one place, whatever busy periods are active', () => {
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
-  const TIMELINE_SPANS = { '24h': 24 * HOUR, '1h': HOUR, '5m': 5 * MINUTE };
-  const timelineBounds = helper('timelineBounds', { MINUTE, HOUR, TIMELINE_SPANS });
+  const DAY = 24 * HOUR;
+  const TIMELINE_SPANS = { '24h': DAY, '1h': HOUR, '5m': 5 * MINUTE };
+  const share = duration('TIMELINE_FUTURE_SHARE', MINUTE);
+  const max = duration('TIMELINE_FUTURE_MAX', MINUTE);
+  // The place of `now` was settled with the owner: changing it is a decision, not a tidy-up (I91).
+  assert.equal(share, 0.15);
+  const headroom = helper('timelineHeadroom', { TIMELINE_FUTURE_SHARE: share, TIMELINE_FUTURE_MAX: max });
+  const timelineBounds = helper('timelineBounds', { MINUTE, HOUR, TIMELINE_SPANS, timelineHeadroom: headroom });
   const now = 10_000_000;
-  const S = { tl: { scale: '1h', from: null, to: null } };
+  const at = (scale) => ({ tl: { scale, from: null, to: null } });
+  const place = (b) => (now - b.t0) / (b.t1 - b.t0);
 
-  // Without active busy, preset window ends at `now`.
-  const plain = timelineBounds(S, [], now, []);
-  assert.equal(plain.t1, now);
-  assert.equal(plain.t1 - plain.t0, HOUR);
+  // A preset shows its whole span before `now`, and after it a headroom that the
+  // scale alone decides: the share of the window, until the cap is reached.
+  const spans = { '5m': 5 * MINUTE, '1h': HOUR, '24h': DAY };
+  const placeAt = {};
+  for (const [scale, span] of Object.entries(spans)) {
+    const { t0, t1 } = timelineBounds(at(scale), [], now, []);
+    assert.equal(now - t0, span);
+    assert.equal(t1 - now, headroom(span));
+    placeAt[scale] = (now - t0) / (t1 - t0);
+  }
+  assert.ok(close(placeAt['5m'], 1 - share) && close(placeAt['1h'], 1 - share));
+  assert.equal(timelineBounds(at('24h'), [], now, []).t1 - now, max);
+  assert.ok(placeAt['24h'] > placeAt['1h']);
 
-  // With an active busy ending 10m from now (<= 30% of 1h), window shifts right by 10m.
-  const withShort = timelineBounds(S, [], now, [
-    { start: now - 5 * MINUTE, until: now + 10 * MINUTE, end: null },
-  ]);
-  assert.equal(withShort.t1, now + 10 * MINUTE);
-  assert.equal(withShort.t1 - withShort.t0, HOUR);
+  // Declaring a busy moves neither edge, nor does one longer than the headroom
+  // or one that has ended: `now` does not jump when a dashed bar appears.
+  const events = [{ at: now - 30 * MINUTE }, { at: now - 5 * MINUTE }];
+  const active = [{ start: now - MINUTE, until: now + 2 * MINUTE, end: null }];
+  const runningPast = [{ start: now - MINUTE, until: now + 3 * DAY, end: null }];
+  const ended = [{ start: now - 2 * MINUTE, until: now + 20 * MINUTE, end: now - MINUTE }];
+  for (const scale of ['all', '24h', '1h', '5m']) {
+    const plain = timelineBounds(at(scale), events, now, []);
+    for (const busy of [active, runningPast, ended]) {
+      const { t0, t1 } = timelineBounds(at(scale), events, now, busy);
+      assert.deepEqual({ t0, t1 }, { t0: plain.t0, t1: plain.t1 }, scale);
+    }
+    // Time alone carries a preset window along; `all` keeps its left edge and its
+    // right edge advances by the headroom a longer past earns.
+    const later = 7 * MINUTE;
+    const grown = headroom(37 * MINUTE) - headroom(30 * MINUTE);
+    const moved = timelineBounds(at(scale), events, now + later, []);
+    assert.equal(moved.t0 - plain.t0, scale === 'all' ? 0 : later, scale);
+    assert.equal(moved.t1 - plain.t1, later + (scale === 'all' ? grown : 0), scale);
+  }
 
-  // With an active busy ending 30m from now (> 30% of 1h), headroom is capped at 30% (18m).
-  const withLong = timelineBounds(S, [], now, [
-    { start: now - 5 * MINUTE, until: now + 30 * MINUTE, end: null },
-  ]);
-  assert.equal(withLong.t1, now + Math.round(HOUR * 0.3));
-  assert.equal(withLong.t1 - withLong.t0, HOUR);
+  // The last moment is the latest that has happened: an active busy reaches `now`
+  // and not its declared end, and an ended one reaches its end.
+  assert.equal(timelineBounds(at('all'), events, now, runningPast).last, now);
+  assert.equal(timelineBounds(at('all'), events, now, ended).last, now - MINUTE);
+
+  // `all` runs from the first event and gives `now` the same share while the bus is young;
+  // on an old bus the headroom stops at the cap, and a bus younger than a minute still
+  // gets a minute.
+  const young = timelineBounds(at('all'), events, now, []);
+  assert.equal(young.t0, now - 30 * MINUTE);
+  assert.ok(close(place(young), 1 - share));
+  assert.equal(timelineBounds(at('all'), [{ at: now - 3 * DAY }], now, []).t1 - now, max);
+  const newborn = timelineBounds(at('all'), [{ at: now - 5000 }], now, []);
+  assert.equal(newborn.t1 - newborn.t0, MINUTE);
 });
 
 test('collapsible section defaults and resume validation behave cleanly', () => {

@@ -46,6 +46,10 @@
   const TIMELINE_SCALES = ["all", "24h", "1h", "5m", "custom"];
   const DEFAULT_TIMELINE_SCALE = "1h";
   const TIMELINE_SPANS = { "24h": DAY, "1h": HOUR, "5m": 5 * MINUTE };
+  // A live window shows this share of its width to the right of `now`, where the dashed part
+  // of an active busy is drawn, but never more of the future than the second figure (D82, I91).
+  const TIMELINE_FUTURE_SHARE = 0.15;
+  const TIMELINE_FUTURE_MAX = HOUR;
   const SECTION_DEFAULTS = { packages: true, locks: false, log: false };
 
   const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
@@ -2449,40 +2453,41 @@
     return Number.isFinite(ms) ? ms : null;
   }
 
+  /** How much of the future a live window shows to the right of `now` for `before` before it (D82, I91). */
+  function timelineHeadroom(before) {
+    const past = Math.max(0, before);
+    return Math.min(Math.round(past * TIMELINE_FUTURE_SHARE / (1 - TIMELINE_FUTURE_SHARE)), TIMELINE_FUTURE_MAX);
+  }
+
+  /** The visible window. A live scale (every one but `custom`) ends at `now` plus a headroom
+   * that depends on the scale alone: `now` keeps its place however busy periods come and go,
+   * and the dashed part of an active busy longer than the headroom is cut at the right edge. */
   function timelineBounds(S, events, now, busySpans = []) {
     let first = null;
     let last = null;
-    let maxActiveUntil = null;
     for (const m of events) {
       if (m.at === null) continue;
       if (first === null || m.at < first) first = m.at;
       if (last === null || m.at > last) last = m.at;
     }
+    // The last moment is the latest that has happened: the declared end of a busy period
+    // lies ahead of `now` and does not widen the window.
     for (const b of busySpans) {
       if (b.start === null || b.until === null) continue;
       if (first === null || b.start < first) first = b.start;
-      const tail = b.end !== null ? b.end : Math.max(now, b.until);
+      const tail = b.end !== null ? b.end : Math.min(now, b.until);
       if (last === null || tail > last) last = tail;
-      if (b.end === null && b.until > now) {
-        if (maxActiveUntil === null || b.until > maxActiveUntil) maxActiveUntil = b.until;
-      }
     }
     const scale = S.tl.scale;
     if (scale === "all") {
       const t0 = first === null ? now - MINUTE : first;
-      const t1 = Math.max(now, t0 + MINUTE, (last === null ? t0 : last) + 5000);
+      const t1 = Math.max(now + timelineHeadroom(now - t0), t0 + MINUTE);
       return { t0, t1, first, last };
     }
     if (scale in TIMELINE_SPANS) {
+      // The scale's span is what is shown before `now`; the headroom is added beyond it.
       const span = TIMELINE_SPANS[scale];
-      // When an active busy extends past `now`, reserve up to 30% of the preset
-      // window on the right so the dashed remaining segment is visible immediately
-      // without changing the scale's total span.
-      const futurePad = maxActiveUntil !== null
-        ? Math.min(maxActiveUntil - now, Math.round(span * 0.3))
-        : 0;
-      const t1 = now + futurePad;
-      return { t0: t1 - span, t1, first, last };
+      return { t0: now - span, t1: now + timelineHeadroom(span), first, last };
     }
     // Custom scale: use saved bounds if valid, otherwise default to a 1h window around the latest event.
     if (S.tl.from !== null && S.tl.to !== null && S.tl.to > S.tl.from) {
