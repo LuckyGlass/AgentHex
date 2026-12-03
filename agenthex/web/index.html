@@ -228,48 +228,51 @@
         <div class="empty" id="timeline-empty" data-i18n="panel.loading">Loading&hellip;</div>
       </section>
 
-      <section class="card" id="packages-card">
-        <h2><span data-i18n="pkg.title">Packages</span> <span class="count" id="packages-count">0</span><button type="button" class="info" aria-label="work to be handed over &middot; taken by a member's own call, never imposed" data-i18n-aria-label="pkg.hint" data-i18n-tip="pkg.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
-        <div class="split">
-          <div class="pkg-side">
-            <div class="empty" id="packages-empty" data-i18n="panel.loading">Loading&hellip;</div>
-            <div class="scroll" id="packages-table" hidden>
-              <!-- A fixed layout with these widths: a long title or note gives way, the state never. -->
-              <table class="list pkg">
-                <colgroup><col class="c-num"><col><col class="c-state"><col class="c-who"><col class="c-held"><col class="c-delivery"></colgroup>
-                <thead>
-                  <tr><th scope="col">#</th><th scope="col" data-i18n="pkg.colPackage">Package</th><th scope="col" data-i18n="pkg.colState">State</th><th scope="col" data-i18n="pkg.colRequester">Asked for by</th><th scope="col" data-i18n="pkg.colHolder">Named to, or held by</th><th scope="col" data-i18n="pkg.colDelivery">Delivery</th></tr>
-                </thead>
-                <tbody id="packages-body"></tbody>
-              </table>
-            </div>
-          </div>
-          <div class="locks">
-            <div class="locks-h"><span data-i18n="locks.title">Locks</span> <span class="count" id="locks-count">0</span><button type="button" class="info" aria-label="cooperative records: they stop nobody" data-i18n-aria-label="locks.hint" data-i18n-tip="locks.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
-            <div id="locks"></div>
-            <div class="empty" id="locks-empty" data-i18n="panel.loading">Loading&hellip;</div>
+      <section class="card collapsible" id="packages-card" data-collapsible="packages">
+        <h2 class="card-h"><button type="button" class="card-toggle" aria-expanded="true" aria-controls="packages-body-wrap"><span class="chev" aria-hidden="true"></span><span data-i18n="pkg.title">Packages</span> <span class="count" id="packages-count">0</span></button><button type="button" class="info" aria-label="work to be handed over &middot; taken by a member's own call, never imposed" data-i18n-aria-label="pkg.hint" data-i18n-tip="pkg.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
+        <div class="card-body" id="packages-body-wrap">
+          <div class="empty" id="packages-empty" data-i18n="panel.loading">Loading&hellip;</div>
+          <div class="scroll" id="packages-table" hidden>
+            <!-- A fixed layout with these widths: a long title or note gives way, the state never. -->
+            <table class="list pkg">
+              <colgroup><col class="c-num"><col><col class="c-state"><col class="c-who"><col class="c-held"><col class="c-delivery"></colgroup>
+              <thead>
+                <tr><th scope="col">#</th><th scope="col" data-i18n="pkg.colPackage">Package</th><th scope="col" data-i18n="pkg.colState">State</th><th scope="col" data-i18n="pkg.colRequester">Asked for by</th><th scope="col" data-i18n="pkg.colHolder">Named to, or held by</th><th scope="col" data-i18n="pkg.colDelivery">Delivery</th></tr>
+              </thead>
+              <tbody id="packages-body"></tbody>
+            </table>
           </div>
         </div>
       </section>
 
-      <section class="card" id="log-card">
-        <h2><span data-i18n="log.title">Message log</span> <span class="count" id="log-count">0</span><button type="button" class="info" aria-label="filled mark: acknowledged &middot; hollow: not yet &middot; click a message to read its thread" data-i18n-aria-label="log.hint" data-i18n-tip="log.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
-        <div class="filters">
-          <select id="f-role" class="mono" aria-label="Filter by role" data-i18n-aria-label="log.filterRole"></select>
-          <select id="f-kind" class="mono" aria-label="Filter by kind" data-i18n-aria-label="log.filterKind"></select>
-          <select id="f-tag" class="mono" aria-label="Filter by tag" data-i18n-aria-label="log.filterTag"></select>
-          <input id="f-q" type="search" placeholder="Search bodies" aria-label="Search bodies" data-i18n-placeholder="log.searchPlaceholder" data-i18n-aria-label="log.searchPlaceholder">
+      <section class="card collapsible collapsed" id="locks-card" data-collapsible="locks">
+        <h2 class="card-h"><button type="button" class="card-toggle" aria-expanded="false" aria-controls="locks-body-wrap"><span class="chev" aria-hidden="true"></span><span data-i18n="locks.title">Locks</span> <span class="count" id="locks-count">0</span></button><button type="button" class="info" aria-label="cooperative records: they stop nobody" data-i18n-aria-label="locks.hint" data-i18n-tip="locks.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
+        <div class="card-body" id="locks-body-wrap" hidden>
+          <div id="locks"></div>
+          <div class="empty" id="locks-empty" data-i18n="panel.loading">Loading&hellip;</div>
         </div>
-        <div class="scroll">
-          <table class="flow">
-            <thead>
-              <tr><th scope="col" data-i18n="log.colTime">Time</th><th scope="col" data-i18n="log.colKind">Kind</th><th scope="col" data-i18n="log.colFromTo">From &rarr; to</th><th scope="col" data-i18n="log.colMessage">Message</th><th scope="col" data-i18n="log.colReceipts">Receipts</th></tr>
-            </thead>
-            <tbody id="log-body"></tbody>
-          </table>
+      </section>
+
+      <section class="card collapsible collapsed" id="log-card" data-collapsible="log">
+        <h2 class="card-h"><button type="button" class="card-toggle" aria-expanded="false" aria-controls="log-body-wrap"><span class="chev" aria-hidden="true"></span><span data-i18n="log.title">Message log</span> <span class="count" id="log-count">0</span></button><button type="button" class="info" aria-label="filled mark: acknowledged &middot; hollow: not yet &middot; click a message to read its thread" data-i18n-aria-label="log.hint" data-i18n-tip="log.hint"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.5M8 5.1v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></h2>
+        <div class="card-body" id="log-body-wrap" hidden>
+          <div class="filters">
+            <select id="f-role" class="mono" aria-label="Filter by role" data-i18n-aria-label="log.filterRole"></select>
+            <select id="f-kind" class="mono" aria-label="Filter by kind" data-i18n-aria-label="log.filterKind"></select>
+            <select id="f-tag" class="mono" aria-label="Filter by tag" data-i18n-aria-label="log.filterTag"></select>
+            <input id="f-q" type="search" placeholder="Search bodies" aria-label="Search bodies" data-i18n-placeholder="log.searchPlaceholder" data-i18n-aria-label="log.searchPlaceholder">
+          </div>
+          <div class="scroll">
+            <table class="flow">
+              <thead>
+                <tr><th scope="col" data-i18n="log.colTime">Time</th><th scope="col" data-i18n="log.colKind">Kind</th><th scope="col" data-i18n="log.colFromTo">From &rarr; to</th><th scope="col" data-i18n="log.colMessage">Message</th><th scope="col" data-i18n="log.colReceipts">Receipts</th></tr>
+              </thead>
+              <tbody id="log-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="log-empty" data-i18n="panel.loading">Loading&hellip;</div>
+          <div class="foot" id="log-foot" hidden><span id="log-foot-text"></span><button type="button" class="btn small" id="log-more" data-i18n="log.loadMore">Load more</button></div>
         </div>
-        <div class="empty" id="log-empty" data-i18n="panel.loading">Loading&hellip;</div>
-        <div class="foot" id="log-foot" hidden><span id="log-foot-text"></span><button type="button" class="btn small" id="log-more" data-i18n="log.loadMore">Load more</button></div>
       </section>
 
       <details class="card metrics" id="metrics">

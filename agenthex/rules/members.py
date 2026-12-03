@@ -610,6 +610,7 @@ def _replace(store: Store, now: int, successor_id: int, predecessor_id: int) -> 
         """,
         (predecessor_id, predecessor_id),
     )
+    presence.record_busy_ended(store, now, store.member(predecessor_id), cause="replaced")
     store.run(
         "UPDATE members SET state = ?, away_until_ms = NULL, away_note = NULL WHERE id = ?",
         (REPLACED, predecessor_id),
@@ -691,6 +692,7 @@ def leave(store: Store, now: int, *, actor: sqlite3.Row, handoff: str) -> dict[s
     if not handoff:
         raise BadArgument("--handoff is required: the note left for whoever takes over")
     member_id = int(actor["id"])
+    presence.record_busy_ended(store, now, store.member(member_id), cause="left")
     store.run(
         """
         UPDATE members

@@ -46,6 +46,7 @@
   const TIMELINE_SCALES = ["all", "24h", "1h", "5m", "custom"];
   const DEFAULT_TIMELINE_SCALE = "1h";
   const TIMELINE_SPANS = { "24h": DAY, "1h": HOUR, "5m": 5 * MINUTE };
+  const SECTION_DEFAULTS = { packages: true, locks: false, log: false };
 
   const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/;
 
@@ -946,14 +947,64 @@
     Resume.set(S.w, "timeline", payload);
   }
 
+  function isValidSectionsResume(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    for (const key of Object.keys(SECTION_DEFAULTS)) {
+      if (key in value && typeof value[key] !== "boolean") return false;
+    }
+    return true;
+  }
+
+  function loadSectionsResume(w) {
+    const saved = Resume.get(w, "sections", null, isValidSectionsResume);
+    const out = { ...SECTION_DEFAULTS };
+    if (saved !== null) {
+      for (const key of Object.keys(SECTION_DEFAULTS)) {
+        if (typeof saved[key] === "boolean") out[key] = saved[key];
+      }
+    }
+    return out;
+  }
+
+  function saveSectionsResume(S) {
+    Resume.set(S.w, "sections", { ...S.sections });
+  }
+
+  function applyCollapsibleSection(card, open) {
+    const toggle = $(".card-toggle", card);
+    const body = $(".card-body", card);
+    if (toggle === null || body === null) return;
+    attr(toggle, "aria-expanded", open ? "true" : "false");
+    flag(card, "collapsed", !open);
+    show(body, open);
+  }
+
+  function bindCollapsibleSections(S) {
+    for (const card of document.querySelectorAll(".card.collapsible[data-collapsible]")) {
+      const name = card.dataset.collapsible;
+      if (!(name in SECTION_DEFAULTS)) continue;
+      applyCollapsibleSection(card, S.sections[name]);
+      const toggle = $(".card-toggle", card);
+      if (toggle === null) continue;
+      toggle.addEventListener("click", () => {
+        const next = !S.sections[name];
+        S.sections[name] = next;
+        applyCollapsibleSection(card, next);
+        saveSectionsResume(S);
+      });
+    }
+  }
+
   function newBus(w) {
     return {
       w,
       status: null,             // the last answer of /api/bus/status
       messages: [],             // the loaded full messages, oldest first
       timeline: [],             // the full stream of minimal events for the timeline (D74)
+      timelineBusy: [],         // busy intervals for the timeline (D78)
       timelineLoaded: false,
       tl: loadTimelineResume(w),
+      sections: loadSectionsResume(w),
       byId: new Map(),
       extra: new Map(),         // messages outside the loaded window, fetched one at a time for the drawer
       limit: LOG_LIMIT,
@@ -1037,6 +1088,7 @@
         poller.kick();
       }
     });
+    bindCollapsibleSections(S);
     bindTimelineControls(S);
   }
 
@@ -1131,11 +1183,28 @@
     };
   }
 
-  /** Fetch the complete stream of minimal events for the timeline (D74, I85). */
+  function normaliseBusySpan(item) {
+    const start = moment(item.started_at);
+    const until = moment(item.until_at);
+    const end = item.ended_at !== null && item.ended_at !== undefined ? moment(item.ended_at) : null;
+    return {
+      id: Number(item.id),
+      role: typeof item.role === "string" ? item.role : "",
+      start: Number.isFinite(start) ? start : null,
+      until: Number.isFinite(until) ? until : null,
+      end: Number.isFinite(end) ? end : null,
+      end_cause: typeof item.end_cause === "string" ? item.end_cause : null,
+      note: typeof item.note === "string" && item.note !== "" ? item.note : null,
+      capped: Boolean(item.capped),
+    };
+  }
+
+  /** Fetch the complete stream of minimal events and busy spans for the timeline (D74, D78, I85, I89). */
   async function fetchTimeline(S, signal) {
     const data = await call(withQuery("/api/bus/timeline", { w: S.w }), { signal });
     if (bus !== S || signal.aborted) return;
     S.timeline = Array.isArray(data.events) ? data.events.map(normaliseTimelineEvent) : [];
+    S.timelineBusy = Array.isArray(data.busy) ? data.busy.map(normaliseBusySpan) : [];
     S.timelineLoaded = true;
   }
 
@@ -2380,13 +2449,23 @@
     return Number.isFinite(ms) ? ms : null;
   }
 
-  function timelineBounds(S, events, now) {
+  function timelineBounds(S, events, now, busySpans = []) {
     let first = null;
     let last = null;
+    let maxActiveUntil = null;
     for (const m of events) {
       if (m.at === null) continue;
       if (first === null || m.at < first) first = m.at;
       if (last === null || m.at > last) last = m.at;
+    }
+    for (const b of busySpans) {
+      if (b.start === null || b.until === null) continue;
+      if (first === null || b.start < first) first = b.start;
+      const tail = b.end !== null ? b.end : Math.max(now, b.until);
+      if (last === null || tail > last) last = tail;
+      if (b.end === null && b.until > now) {
+        if (maxActiveUntil === null || b.until > maxActiveUntil) maxActiveUntil = b.until;
+      }
     }
     const scale = S.tl.scale;
     if (scale === "all") {
@@ -2396,7 +2475,14 @@
     }
     if (scale in TIMELINE_SPANS) {
       const span = TIMELINE_SPANS[scale];
-      return { t0: now - span, t1: now, first, last };
+      // When an active busy extends past `now`, reserve up to 30% of the preset
+      // window on the right so the dashed remaining segment is visible immediately
+      // without changing the scale's total span.
+      const futurePad = maxActiveUntil !== null
+        ? Math.min(maxActiveUntil - now, Math.round(span * 0.3))
+        : 0;
+      const t1 = now + futurePad;
+      return { t0: t1 - span, t1, first, last };
     }
     // Custom scale: use saved bounds if valid, otherwise default to a 1h window around the latest event.
     if (S.tl.from !== null && S.tl.to !== null && S.tl.to > S.tl.from) {
@@ -2430,7 +2516,7 @@
         S.tl.to = customTo;
       } else if (S.tl.from === null || S.tl.to === null || S.tl.to <= S.tl.from) {
         const now = Date.now();
-        const { t0, t1 } = timelineBounds({ tl: { scale: "all", from: null, to: null } }, S.timeline, now);
+        const { t0, t1 } = timelineBounds({ tl: { scale: "all", from: null, to: null } }, S.timeline, now, S.timelineBusy);
         S.tl.from = t0;
         S.tl.to = t1;
       }
@@ -2449,7 +2535,7 @@
         const nextScale = btn.dataset.scale;
         if (nextScale === "custom") {
           // Seed custom inputs from the currently visible window so the transition is seamless.
-          const cur = timelineBounds(S, S.timeline, Date.now());
+          const cur = timelineBounds(S, S.timeline, Date.now(), S.timelineBusy);
           setTimelineScale(S, "custom", S.tl.from !== null && S.tl.to !== null ? S.tl.from : cur.t0,
             S.tl.from !== null && S.tl.to !== null ? S.tl.to : cur.t1);
         } else {
@@ -2479,7 +2565,7 @@
     }
     const pan = (dir) => {
       if (bus !== S) return;
-      const { t0, t1 } = timelineBounds(S, S.timeline, Date.now());
+      const { t0, t1 } = timelineBounds(S, S.timeline, Date.now(), S.timelineBusy);
       const shift = Math.max(1000, Math.round((t1 - t0) * 0.5)) * dir;
       setTimelineScale(S, "custom", t0 + shift, t1 + shift);
     };
@@ -2492,7 +2578,7 @@
     $("#tl-jump-latest").addEventListener("click", () => {
       if (bus !== S) return;
       const now = Date.now();
-      const { t0, t1, last } = timelineBounds(S, S.timeline, now);
+      const { t0, t1, last } = timelineBounds(S, S.timeline, now, S.timelineBusy);
       if (last === null) {
         setTimelineScale(S, "all");
         return;
@@ -2529,9 +2615,30 @@
     }
   }
 
-  /** One lane for each member on the bus, then one for each sender that is no longer on it, and
-   * one for the System at the end. Counts reflect the currently visible time window. */
-  function timelineLanes(S, visible) {
+  /** Split a busy span into visible solid (elapsed) and dashed (planned remaining) segments (D78). */
+  function busyBarSegments(span, now, t0, t1) {
+    if (span.start === null || span.until === null) return null;
+    const active = span.end === null && now < span.until;
+    const solidStart = span.start;
+    const solidEnd = span.end !== null ? span.end : Math.min(now, span.until);
+    const clip = (a, b, allowPoint) => {
+      if (b < a) return null;
+      if (b === a) {
+        if (!allowPoint || a < t0 || a > t1) return null;
+        return { from: a, to: b };
+      }
+      if (b <= t0 || a >= t1) return null;
+      return { from: Math.max(t0, a), to: Math.min(t1, b) };
+    };
+    const solid = clip(solidStart, solidEnd, !active);
+    const planned = active ? clip(Math.max(span.start, now), span.until, false) : null;
+    if (solid === null && planned === null) return null;
+    return { solid, planned, active };
+  }
+
+  /** One lane for each member on the bus, then one for each sender or busy role no longer on it,
+   * and one for the System at the end. Counts reflect the currently visible time window. */
+  function timelineLanes(S, visible, visibleBusy = []) {
     const lanes = [];
     const index = new Map();
     const counts = new Map();
@@ -2554,15 +2661,21 @@
       if (m.sender === SYSTEM) system = true;
       else add(m.sender, index.has(m.sender) ? lanes[index.get(m.sender)].cls : "left");
     }
+    for (const item of visibleBusy) {
+      const role = item.span.role;
+      if (role && role !== SYSTEM) add(role, index.has(role) ? lanes[index.get(role)].cls : "left");
+    }
     if (system) add(SYSTEM, "system");
     return lanes;
   }
 
-  function renderTimelineLegend(messages) {
+  function renderTimelineLegend(messages, visibleBusy = []) {
     const legend = $("#timeline-legend");
     if (legend === null) return;
-    show(legend, messages.length > 0);
-    if (messages.length === 0) return;
+    const hasBusy = visibleBusy.length > 0;
+    const hasPlanned = visibleBusy.some((item) => item.seg.planned !== null);
+    show(legend, messages.length > 0 || hasBusy);
+    if (messages.length === 0 && !hasBusy) return;
 
     const seen = new Set();
     for (const m of messages) seen.add(m.kind);
@@ -2587,13 +2700,33 @@
       const pendingDot = el("span", "tl-sample");
       const pendingText = el("span");
       pending.append(pendingDot, pendingText);
-      statesWrap.append(acked, pending);
+      const busyItem = el("span", "tl-state-item");
+      const busyBar = el("span", "tl-sample-bar");
+      const busyText = el("span");
+      busyItem.append(busyBar, busyText);
+      const plannedItem = el("span", "tl-state-item");
+      const plannedBar = el("span", "tl-sample-bar planned");
+      const plannedText = el("span");
+      plannedItem.append(plannedBar, plannedText);
+      statesWrap.append(acked, pending, busyItem, plannedItem);
+      legend._acked = acked;
+      legend._pending = pending;
       legend._ackedText = ackedText;
       legend._pendingText = pendingText;
+      legend._busyItem = busyItem;
+      legend._busyText = busyText;
+      legend._plannedItem = plannedItem;
+      legend._plannedText = plannedText;
       legend.append(kindsWrap, statesWrap);
     }
+    show(legend._acked, messages.length > 0);
+    show(legend._pending, messages.length > 0);
     text(legend._ackedText, t("tl.acked"));
     text(legend._pendingText, t("tl.pending"));
+    show(legend._busyItem, hasBusy);
+    text(legend._busyText, t("tl.busy"));
+    show(legend._plannedItem, hasPlanned);
+    text(legend._plannedText, t("tl.busyPlanned"));
 
     sync(kindsWrap, kinds, (k) => k, (k) => {
       const item = el("span", "tl-key " + kindClass(k));
@@ -2641,11 +2774,12 @@
       if (drag === null) return;
       const startX = drag.x0;
       const pointerId = drag.pointerId;
+      const target = drag.target;
       drag = null;
       flag(svg, "brushing", false);
       show(sel, false);
       show(label, false);
-      try { bg.releasePointerCapture(pointerId); } catch {}
+      try { target.releasePointerCapture(pointerId); } catch {}
       if (!commit || bus === null || !svg._geom) return;
       const endX = toSvgX(clientX);
       if (Math.abs(endX - startX) < 8) return;
@@ -2659,23 +2793,26 @@
       setTimelineScale(bus, "custom", from, to);
     };
 
-    bg.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !svg._geom) return;
-      event.preventDefault();
-      const x0 = toSvgX(event.clientX);
-      drag = { x0, pointerId: event.pointerId };
-      try { bg.setPointerCapture(event.pointerId); } catch {}
-      flag(svg, "brushing", true);
-      show(sel, true);
-      show(label, true);
-      updateBox(x0, x0);
-    });
-    bg.addEventListener("pointermove", (event) => {
-      if (drag === null) return;
-      updateBox(drag.x0, toSvgX(event.clientX));
-    });
-    bg.addEventListener("pointerup", (event) => endDrag(true, event.clientX));
-    bg.addEventListener("pointercancel", () => endDrag(false, 0));
+    const targets = svg._busy ? [bg, svg._busy] : [bg];
+    for (const target of targets) {
+      target.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !svg._geom) return;
+        event.preventDefault();
+        const x0 = toSvgX(event.clientX);
+        drag = { x0, pointerId: event.pointerId, target };
+        try { target.setPointerCapture(event.pointerId); } catch {}
+        flag(svg, "brushing", true);
+        show(sel, true);
+        show(label, true);
+        updateBox(x0, x0);
+      });
+      target.addEventListener("pointermove", (event) => {
+        if (drag === null) return;
+        updateBox(drag.x0, toSvgX(event.clientX));
+      });
+      target.addEventListener("pointerup", (event) => endDrag(true, event.clientX));
+      target.addEventListener("pointercancel", () => endDrag(false, 0));
+    }
   }
 
   function renderTimeline() {
@@ -2683,24 +2820,30 @@
     if (S === null) return;
     const wrap = $("#timeline");
     const allEvents = S.timeline;
+    const allBusy = S.timelineBusy;
     const total = allEvents.length;
     const countNode = $("#timeline-count");
     const now = Date.now();
-    const { t0, t1, last } = timelineBounds(S, allEvents, now);
+    const { t0, t1, last } = timelineBounds(S, allEvents, now, allBusy);
     const visible = total === 0
       ? []
       : allEvents.filter((m) => m.at !== null && m.at >= t0 && m.at <= t1);
+    const visibleBusy = [];
+    for (const span of allBusy) {
+      const seg = busyBarSegments(span, now, t0, t1);
+      if (seg !== null) visibleBusy.push({ span, seg });
+    }
 
-    renderTimelineControls(S, t0, t1, total);
+    renderTimelineControls(S, t0, t1, total + allBusy.length);
     if (countNode !== null) {
       text(countNode, total === 0 || S.tl.scale === "all"
         ? String(total)
         : t("tl.countRange", { shown: visible.length, total }));
     }
-    renderTimelineLegend(visible);
+    renderTimelineLegend(visible, visibleBusy);
 
-    const hasEvents = total > 0;
-    const windowEmpty = hasEvents && visible.length === 0;
+    const hasEvents = total > 0 || allBusy.length > 0;
+    const windowEmpty = hasEvents && visible.length === 0 && visibleBusy.length === 0;
     show(wrap, hasEvents);
     show($("#timeline-empty"), !hasEvents);
     text($("#timeline-empty"), S.timelineLoaded
@@ -2724,6 +2867,7 @@
       svg._ticks = svgEl("g");
       svg._lanes = svgEl("g");
       svg._brushBg = svgEl("rect", "brush-bg");
+      svg._busy = svgEl("g");
       svg._now = svgEl("g");
       svg._nowLine = svgEl("line", "now-line");
       svg._nowCap = svgEl("circle", "now-cap");
@@ -2738,12 +2882,12 @@
       show(svg._brushLabel, false);
       svg.append(
         svg._bands, svg._axis, svg._ticks, svg._lanes, svg._brushBg,
-        svg._now, svg._links, svg._dots, svg._brushSel, svg._brushLabel,
+        svg._busy, svg._now, svg._links, svg._dots, svg._brushSel, svg._brushLabel,
       );
       attachTimelineBrush(svg);
       wrap.append(svg);
     }
-    const lanes = timelineLanes(S, visible);
+    const lanes = timelineLanes(S, visible, visibleBusy);
     const laneOf = new Map(lanes.map((lane, i) => [lane.key, i]));
     const W = 920;
     const RIGHT = 20;
@@ -2807,6 +2951,11 @@
 
     sync(svg._lanes, lanes, (lane) => lane.key, makeLane,
       (g, lane) => updateLane(g, lane, LEFT, plotLeft, plotRight, y(laneOf.get(lane.key))));
+
+    // Busy bars on each member's lane, rendered beneath reply links and message dots (D78).
+    const plottedBusy = visibleBusy.filter((item) => laneOf.has(item.span.role));
+    sync(svg._busy, plottedBusy, (item) => item.span.id, makeBusyBar,
+      (g, item) => updateBusyBar(g, item, x, y(laneOf.get(item.span.role)), plotRight, now));
 
     // Where each dot goes. Messages sent in the same instant are stacked three high and spread right.
     const spot = new Map();
@@ -2917,6 +3066,89 @@
     attr(count, "x", left - 2);
     attr(count, "y", py + 4);
     text(count, lane.count > 0 ? String(lane.count) : "");
+  }
+
+  function busyCauseLabel(cause) {
+    if (cause === "call") return t("tl.busyCauseCall");
+    if (cause === "expired") return t("tl.busyCauseExpired");
+    if (cause === "left") return t("tl.busyCauseLeft");
+    if (cause === "replaced") return t("tl.busyCauseReplaced");
+    if (cause === "ejected") return t("tl.busyCauseEjected");
+    return t("tl.busyActive");
+  }
+
+  function busyTooltip(span, now) {
+    const active = span.end === null && now < span.until;
+    const lines = [span.role + " \u00b7 " + t("tl.busy")];
+    if (active) {
+      lines.push(t("tl.busyRangeActive", {
+        start: fmtClock(span.start),
+        until: fmtClock(span.until),
+        elapsed: fmtDur(Math.max(0, now - span.start)),
+        remaining: fmtDur(Math.max(0, span.until - now)),
+      }));
+    } else {
+      const end = span.end !== null ? span.end : span.until;
+      const dur = fmtDur(Math.max(0, end - span.start));
+      const declared = fmtDur(Math.max(0, span.until - span.start));
+      if (span.end_cause === "expired" || end === span.until) {
+        lines.push(t("tl.busyRangeExpired", { start: fmtClock(span.start), end: fmtClock(end), dur }));
+      } else {
+        lines.push(t("tl.busyRangeEnded", {
+          start: fmtClock(span.start),
+          end: fmtClock(end),
+          dur,
+          declared,
+        }));
+      }
+    }
+    if (span.note) lines.push(span.note);
+    const status = active ? t("tl.busyActive") : busyCauseLabel(span.end_cause || "expired");
+    lines.push(span.capped ? status + " \u00b7 " + t("tl.busyCapped") : status);
+    return lines.join("\n");
+  }
+
+  function makeBusyBar() {
+    const g = svgEl("g", "busy-bar");
+    const title = svgEl("title");
+    const solid = svgEl("rect", "busy-solid");
+    solid.setAttribute("rx", "4");
+    const planned = svgEl("rect", "busy-planned");
+    planned.setAttribute("rx", "4");
+    g.append(title, solid, planned);
+    return g;
+  }
+
+  function updateBusyBar(g, item, x, py, plotRight, now) {
+    const [title, solidRect, plannedRect] = g.children;
+    const { span, seg } = item;
+    const H = 14;
+    const top = py - H / 2;
+    if (seg.solid !== null) {
+      const x0 = x(seg.solid.from);
+      const rawW = x(seg.solid.to) - x0;
+      const w = Math.min(Math.max(4, rawW), Math.max(0, plotRight - x0));
+      show(solidRect, true);
+      attr(solidRect, "x", x0.toFixed(1));
+      attr(solidRect, "y", top.toFixed(1));
+      attr(solidRect, "width", w.toFixed(1));
+      attr(solidRect, "height", H);
+    } else {
+      show(solidRect, false);
+    }
+    if (seg.planned !== null) {
+      const x0 = x(seg.planned.from);
+      const rawW = x(seg.planned.to) - x0;
+      const w = Math.min(Math.max(4, rawW), Math.max(0, plotRight - x0));
+      show(plannedRect, true);
+      attr(plannedRect, "x", x0.toFixed(1));
+      attr(plannedRect, "y", top.toFixed(1));
+      attr(plannedRect, "width", w.toFixed(1));
+      attr(plannedRect, "height", H);
+    } else {
+      show(plannedRect, false);
+    }
+    text(title, busyTooltip(span, now));
   }
 
   function makeDot(m) {

@@ -424,7 +424,7 @@ def test_fetch_delay_counts_direct_ask_fetched_and_lock_spread_persists_after_ac
     (bus.workspace / "pkg" / "a.py").write_text("x", encoding="utf-8")
     (bus.workspace / "pkg" / "b.py").write_text("y", encoding="utf-8")
 
-    # Direct ask: no hold is created, only ask.fetched; fetch_delay must still count it (I88).
+    # Direct ask: no hold is created, only ask.fetched; fetch_delay must still count it (I90).
     ask_id = bus.send("planner", "coder", "Ready?")["msg_id"]
     bus.tick(5 * SECOND)
     assert bus.inbox("coder")[0]["msg_id"] == ask_id
@@ -432,7 +432,7 @@ def test_fetch_delay_counts_direct_ask_fetched_and_lock_spread_persists_after_ac
     assert figures(bus)["asks"]["fetch_delay"]["count"] == 1
     assert figures(bus)["asks"]["fetch_delay"]["median_ms"] == 5 * SECOND
 
-    # Lock spread stays visible after a package is accepted and releases its locks (I88).
+    # Lock spread stays visible after a package is accepted and releases its locks (I90).
     wp_id = make(bus, "Work", "--named", "coder", "--path", "pkg/a.py")
     package(bus, "take", "coder", wp_id)
     package(bus, "deliver", "coder", wp_id)

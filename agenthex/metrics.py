@@ -38,7 +38,7 @@ _WARNINGS = ("reply_overdue", "vote_overdue", "offer_overdue", "delivery_overdue
 
 # An ask can emit several answers. Its latest answer is the single timing and
 # lateness sample, and its first fetch (`ask.fetched` or `ask.held`) is the single
-# fetch-delay sample (I72, I88).
+# fetch-delay sample (I72, I90).
 _ASKS = """
     WITH asks AS (
         SELECT m.id, m.kind, m.created_ms, m.due_ms, m.sender_member_id,

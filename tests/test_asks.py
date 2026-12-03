@@ -235,7 +235,7 @@ def test_at_the_hard_deadline_those_that_did_not_answer_are_withdrawn_and_the_se
     ]
     assert closed(bus, ask) == {"outcome": "withdrawn", "closed_ms": bus.clock.now()}
     assert events(bus, "message.withdrawn", about(ask)) == [(about(ask), None)]
-    # The ask has left reviewer's inbox, and the warning was auto-acknowledged on recv (D77).
+    # The ask has left reviewer's inbox, and the warning was auto-acknowledged on recv (D79).
     assert ids(inbox(bus, "reviewer")) == []
     # The sender is told who did not respond, ahead of the answer it did get.
     mail = inbox(bus, "planner")
@@ -261,7 +261,7 @@ def test_the_member_that_owes_an_answer_is_warned_once_when_it_is_overdue(bus: B
     assert (warning["sender"], warning["about"]) == ("System", about(ask))
     assert warning["body"] == f"Your answer to message {ask} (question from planner) is overdue."
     bus.tick(4 * MINUTE)  # it is still overdue, and the System says it once (D50)
-    # The first warning was auto-acknowledged on recv (D77); no second warning is issued.
+    # The first warning was auto-acknowledged on recv (D79); no second warning is issued.
     assert kinds(inbox(bus, CODER)) == ["question"]
     assert events(bus, "warning.issued") == [(about(warning["msg_id"]), None)]
     # The warning ends nothing: the answer is still worth giving.

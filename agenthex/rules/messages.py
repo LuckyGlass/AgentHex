@@ -228,7 +228,7 @@ def send(
 
 
 def _ack_replied(store: Store, now: int, actor: sqlite3.Row, reply_to: int) -> None:
-    """Replying to a message is proof of receipt (D77). Open proposals still need a vote."""
+    """Replying to a message is proof of receipt (D79). Open proposals still need a vote."""
     parent = store.message(reply_to)
     if parent is None:
         return
@@ -355,7 +355,7 @@ def _is_offer_announcement(row: sqlite3.Row) -> bool:
 
 
 def _auto_ackable(row: sqlite3.Row) -> bool:
-    """Messages that owe no further action are acknowledged on delivery by `recv` (D77).
+    """Messages that owe no further action are acknowledged on delivery by `recv` (D79).
 
     Proposals need a vote, asks need a reply, and package offers use explicit `ack` to
     decline a round (D43). Everything else (`notice`, `warning`, `probe`, and member

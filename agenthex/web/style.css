@@ -347,10 +347,52 @@ code {
   background: linear-gradient(180deg, rgba(255, 255, 255, .028), rgba(255, 255, 255, 0));
   display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
 }
-.card > h2 .count, .locks-h .count, .drawer-body h3 .count {
+.card > h2 .count, .drawer-body h3 .count {
   font-family: var(--mono); font-size: 11px; color: var(--text-2); font-weight: 500; line-height: 1.6;
   padding: 0 8px; border: 1px solid var(--line-2); border-radius: 999px;
   background: rgba(148, 163, 196, .08);
+}
+/* Collapsible cards: heading button toggles the card body while keeping the info button separate. */
+.card.collapsible { position: relative; }
+.card.collapsible.collapsed { overflow: visible; }
+.card.collapsible:has(.info:hover, .info:focus) { z-index: 5; }
+.card.collapsible > h2.card-h {
+  padding: 0 18px 0 0;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.card.collapsible.collapsed > h2.card-h {
+  border-bottom: 0;
+  border-radius: var(--r);
+}
+.card-toggle {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  min-height: 46px; padding: 12px 10px 12px 18px;
+  border: 0; background: transparent; color: inherit;
+  font: inherit; letter-spacing: inherit; text-align: left;
+  transition: background .14s ease;
+}
+.card.collapsible.collapsed .card-toggle { border-radius: var(--r) 0 0 var(--r); }
+.card-toggle:hover { background: rgba(255, 255, 255, .02); }
+.card-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: calc(var(--r) - 1px) 0 0 0;
+}
+.card.collapsible.collapsed .card-toggle:focus-visible {
+  border-radius: calc(var(--r) - 1px) 0 0 calc(var(--r) - 1px);
+}
+.card-toggle .chev {
+  flex: 0 0 auto;
+  display: inline-block; width: 7px; height: 7px; margin: 0 2px 1px 2px;
+  border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform .16s ease, border-color .16s ease;
+}
+.card-toggle[aria-expanded="true"] .chev {
+  transform: rotate(45deg);
+  border-color: var(--accent);
 }
 /* An info button ends a heading that has a note on how its card is read. The note is the tooltip,
    shown while the button is pointed at or focused, so the heading itself stays short (D73).
@@ -1176,6 +1218,15 @@ dialog.dlg::backdrop { background: rgba(3, 5, 9, .68); backdrop-filter: blur(5px
   border: 1.6px solid var(--muted); background: var(--bg-2);
 }
 .tl-sample.full { background: var(--muted); }
+.tl-sample-bar {
+  width: 16px; height: 8px; border-radius: 3px;
+  background: rgba(129, 140, 248, .32);
+  border: 1.2px solid rgba(129, 140, 248, .78);
+}
+.tl-sample-bar.planned {
+  background: rgba(129, 140, 248, .10);
+  border: 1.2px dashed rgba(129, 140, 248, .68);
+}
 
 .tl-wrap { padding: 12px 16px 16px; }
 svg.tl { width: 100%; height: auto; display: block; }
@@ -1199,6 +1250,28 @@ svg.tl .lane-label.system { fill: var(--k-notice); }
 svg.tl .lane-n { fill: var(--dim); font-size: 10.5px; opacity: .85; }
 svg.tl .now-line { stroke: rgba(96, 165, 250, .35); stroke-width: 1; stroke-dasharray: 3 4; }
 svg.tl .now-cap { fill: var(--accent); filter: drop-shadow(0 0 5px rgba(96, 165, 250, .75)); }
+svg.tl .busy-bar { cursor: crosshair; }
+svg.tl .busy-solid {
+  fill: rgba(129, 140, 248, .28);
+  stroke: rgba(129, 140, 248, .72);
+  stroke-width: 1.2;
+  transition: fill .14s ease, stroke .14s ease;
+}
+svg.tl .busy-planned {
+  fill: rgba(129, 140, 248, .10);
+  stroke: rgba(129, 140, 248, .65);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+  transition: fill .14s ease, stroke .14s ease;
+}
+svg.tl .busy-bar:hover .busy-solid {
+  fill: rgba(129, 140, 248, .42);
+  stroke: var(--busy);
+}
+svg.tl .busy-bar:hover .busy-planned {
+  fill: rgba(129, 140, 248, .18);
+  stroke: var(--busy);
+}
 svg.tl .link { fill: none; stroke: rgba(148, 163, 196, .34); stroke-width: 1.4; opacity: .8; transition: stroke .14s ease, opacity .14s ease; }
 svg.tl .link.hl { stroke: var(--accent); stroke-width: 2; opacity: 1; filter: drop-shadow(0 0 4px rgba(96, 165, 250, .55)); }
 svg.tl circle.ring {
@@ -1240,12 +1313,6 @@ footer.foot { padding: 16px 24px 4px; border-top: 0; color: var(--dim); font-siz
 /* ---------- packages and locks ---------- */
 
 #packages-card { container-type: inline-size; }
-.split { display: grid; grid-template-columns: minmax(0, 1fr); }
-@container (min-width: 1180px) {
-  .split { grid-template-columns: minmax(0, 1fr) 330px; }
-  .locks { border-top: 0; border-left: 1px solid var(--line); }
-}
-.pkg-side { min-width: 0; }
 table.pkg { table-layout: fixed; width: 100%; min-width: 900px; }
 table.pkg col.c-num { width: 48px; }
 table.pkg col.c-state { width: 126px; }
@@ -1282,13 +1349,6 @@ td.delivery.none { color: var(--dim); }
 td.delivery.late { color: var(--bad); font-weight: 500; }
 table.pkg td.delivery { white-space: normal; }
 
-.locks { min-width: 0; border-top: 1px solid var(--line); }
-.locks-h {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 11px 18px 8px;
-  font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; font-weight: 600;
-  background: rgba(7, 9, 14, .26);
-}
 #locks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 1px; background: var(--line); }
 .lock {
   display: flex; align-items: center; gap: 10px;
@@ -1302,7 +1362,6 @@ table.pkg td.delivery { white-space: normal; }
 .lock.lost { background: color-mix(in srgb, var(--bad) 5%, var(--card)); }
 .lock.lost .p { color: var(--bad); }
 .lock.lost .m { color: #fca5a5; }
-.locks .empty { padding: 14px 18px; }
 
 /* a package in the drawer */
 .drawer-head .sub.past { color: var(--bad); font-weight: 500; }

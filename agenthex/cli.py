@@ -636,7 +636,10 @@ def run(
                     else:
                         with store.transaction():
                             now = store.now
-                            settling.settle(store, now, actor_id=actor_id)
+                            busy_end_cause = "left" if args.command == "leave" else "call"
+                            settling.settle(
+                                store, now, actor_id=actor_id, busy_end_cause=busy_end_cause
+                            )
                             payload = _execute(args, store, now, actor_id)
                             # What the operation changed may end a round of offering: the
                             # last member offered acknowledging the announcement is not a

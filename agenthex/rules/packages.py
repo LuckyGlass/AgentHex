@@ -329,7 +329,7 @@ def _write_note(store: Store, now: int, wp_id: int, member_id: int, text: str) -
 def deliver(
     store: Store, now: int, *, actor: sqlite3.Row, wp_id: int, note: str | None = None
 ) -> dict[str, Any]:
-    """Hand the package over: `taken` becomes `delivered`, or updates an existing `delivered` package (D78).
+    """Hand the package over: `taken` becomes `delivered`, or updates an existing `delivered` package (D80).
 
     Only the assignee may. Its delivery deadlines are ended. The requester is told,
     by a `report` in the assignee's name. Returns `{"package": view}`.
@@ -709,7 +709,7 @@ def _at_round(store: Store, wp_id: int, number: int) -> sqlite3.Row | None:
 
 @settling.rule(pending.OFFER_DUE)
 def offer_due(store: Store, now: int, ref: str) -> None:
-    """A member offered a package has not taken it by `offer_due`: warn it once unless `busy` (D79).
+    """A member offered a package has not taken it by `offer_due`: warn it once unless `busy` (D81).
 
     `ref` is `<package>:<round>:<member>`. Nothing is sent when the round has ended,
     the package is no longer in the round, the member has taken it, or the member is `busy`.

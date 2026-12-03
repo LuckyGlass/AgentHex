@@ -90,7 +90,7 @@ def eject(
 ) -> dict[str, Any]:
     """Remove a member (D16). The reason is required, and so is the second confirmation."""
     from agenthex import identity
-    from agenthex.rules import members
+    from agenthex.rules import members, presence
 
     if not reason.strip():
         raise BadArgument("--reason is required: why this member is being removed")
@@ -104,6 +104,7 @@ def eject(
     if member is None:
         raise HexError("unknown_role", f"No member on the bus is called {role!r}", {"role": role})
     member_id = int(member["id"])
+    presence.record_busy_ended(store, now, member, cause="ejected")
     store.run(
         "UPDATE members SET state = ?, left_ms = ?, left_note = ?, away_until_ms = NULL, away_note = NULL WHERE id = ?",
         (EJECTED, now, reason, member_id),
@@ -195,44 +196,207 @@ def log(
     return {"messages": out}
 
 
-def timeline(store: Store, now: int) -> dict[str, Any]:
-    """Minimal message events for the panel's timeline (D74, I85). It is a read.
+def _parse_detail(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
-    Returns the bus's full stream of messages with only the fields needed to plot
-    the timeline, omitting message bodies and receipt notes. Selecting an event
-    fetches the full message on demand via `log(..., msg_id=...)`.
+
+def _member_ref_id(ref: Any) -> int | None:
+    if not isinstance(ref, str) or not ref.startswith("member:"):
+        return None
+    try:
+        return int(ref[7:])
+    except ValueError:
+        return None
+
+
+def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
+    """Derive busy intervals for the timeline from events and current member rows (D78, I89)."""
+    members_by_id: dict[int, sqlite3.Row] = {
+        int(m["id"]): m
+        for m in store.all("SELECT id, role, away_until_ms, away_note, last_seen_ms FROM members")
+    }
+    if not members_by_id:
+        return []
+
+    # Read-only opens of older buses do not migrate the events table (I57, I66).
+    has_detail = store.one("SELECT 1 FROM pragma_table_info('events') WHERE name = 'detail'") is not None
+    detail_col = "detail" if has_detail else "NULL AS detail"
+    rows = store.all(
+        f"""
+        SELECT id, at_ms, kind, ref, actor_member_id, {detail_col}
+        FROM events
+        WHERE actor_member_id IS NOT NULL
+           OR kind IN ('member.busy', 'member.away', 'member.busy_ended',
+                       'member.left', 'member.replaced', 'member.ejected')
+        ORDER BY id
+        """
+    )
+
+    # Track the currently open busy span per member as we scan events in order.
+    open_span: dict[int, dict[str, Any]] = {}
+    spans: list[dict[str, Any]] = []
+
+    def close_span(member_id: int, end_ms: int, cause: str) -> None:
+        cur = open_span.pop(member_id, None)
+        if cur is None:
+            return
+        until_ms = cur["until_ms"]
+        if end_ms < until_ms:
+            cur["ended_ms"] = max(cur["start_ms"], end_ms)
+            cur["end_cause"] = cause
+        else:
+            cur["ended_ms"] = until_ms
+            cur["end_cause"] = "expired"
+
+    departure_cause = {
+        events.MEMBER_LEFT: "left",
+        events.MEMBER_REPLACED: "replaced",
+        events.MEMBER_EJECTED: "ejected",
+    }
+
+    for row in rows:
+        kind = str(row["kind"])
+        at_ms = int(row["at_ms"])
+        actor_id = int(row["actor_member_id"]) if row["actor_member_id"] is not None else None
+        ref_member_id = _member_ref_id(row["ref"])
+
+        if kind == events.MEMBER_BUSY_ENDED:
+            mid = actor_id if actor_id is not None else ref_member_id
+            if mid is not None and mid in open_span:
+                detail = _parse_detail(row["detail"])
+                cause = str(detail.get("cause") or "call")
+                close_span(mid, at_ms, cause)
+            continue
+
+        if kind in departure_cause:
+            # Close the departing member's open busy span (fallback for older buses
+            # that did not write `member.busy_ended`).
+            if ref_member_id is not None and ref_member_id in open_span:
+                close_span(ref_member_id, at_ms, departure_cause[kind])
+            if actor_id is not None and actor_id != ref_member_id and actor_id in open_span:
+                close_span(actor_id, at_ms, "call")
+            continue
+
+        if kind in (events.MEMBER_BUSY, "member.away"):
+            mid = actor_id if actor_id is not None else ref_member_id
+            if mid is None or mid not in members_by_id:
+                continue
+            # Any prior open span for this member ended when this call arrived.
+            if mid in open_span:
+                close_span(mid, at_ms, "call")
+            detail = _parse_detail(row["detail"])
+            raw_until = detail.get("until_ms")
+            if not isinstance(raw_until, int) or isinstance(raw_until, bool):
+                continue
+            until_ms = max(at_ms, raw_until)
+            note = detail.get("note")
+            if not isinstance(note, str) or note == "":
+                note = None
+            span = {
+                "id": int(row["id"]),
+                "member_id": mid,
+                "role": str(members_by_id[mid]["role"]),
+                "start_ms": at_ms,
+                "until_ms": until_ms,
+                "ended_ms": None,
+                "end_cause": None,
+                "note": note,
+                "capped": bool(detail.get("capped", False)),
+            }
+            spans.append(span)
+            open_span[mid] = span
+            continue
+
+        # Fallback for older buses: any other event acted by the member ends its open busy span.
+        if actor_id is not None and actor_id in open_span:
+            close_span(actor_id, at_ms, "call")
+
+    # Resolve spans that had no explicit closing event.
+    for mid, cur in list(open_span.items()):
+        member = members_by_id[mid]
+        until_ms = cur["until_ms"]
+        member_away_until = member["away_until_ms"]
+        is_current = member_away_until is not None and int(member_away_until) == until_ms
+        if is_current and cur["note"] is None and member["away_note"]:
+            cur["note"] = str(member["away_note"])
+        last_seen = int(member["last_seen_ms"])
+        if not is_current and cur["start_ms"] < last_seen < until_ms:
+            # Ended early via a later call (e.g. `recv` on an older bus without `member.busy_ended`);
+            # strict `>` avoids mistaking the `busy` call's own `last_seen_ms` after `mark_unreachable()`
+            # clears `away_until_ms` on an already-expired span.
+            cur["ended_ms"] = last_seen
+            cur["end_cause"] = "call"
+        elif now >= until_ms:
+            cur["ended_ms"] = until_ms
+            cur["end_cause"] = "expired"
+        elif not is_current:
+            cur["ended_ms"] = max(cur["start_ms"], min(until_ms, last_seen))
+            cur["end_cause"] = "call"
+
+    return [
+        {
+            "id": s["id"],
+            "role": s["role"],
+            "started_at": clockmod.iso(s["start_ms"]),
+            "until_at": clockmod.iso(s["until_ms"]),
+            "ended_at": clockmod.iso(s["ended_ms"]) if s["ended_ms"] is not None else None,
+            "end_cause": s["end_cause"],
+            "note": s["note"],
+            "capped": s["capped"],
+        }
+        for s in spans
+    ]
+
+
+def timeline(store: Store, now: int) -> dict[str, Any]:
+    """Minimal message events and busy spans for the panel's timeline (D74, D78, I85, I89).
+
+    It is a read: returns the bus's full stream of minimal messages and busy
+    intervals from one SQLite snapshot, omitting message bodies and receipt notes.
+    Selecting a message event fetches the full message on demand via `log(..., msg_id=...)`.
     """
-    del now
-    # One SELECT keeps admissions, messages, and receipts in one SQLite snapshot.
-    # Separate autocommit reads can meet a new member after loading the role map.
-    out: list[dict[str, Any]] = []
-    for row in store.all(
-        """
-        SELECT m.id, m.created_ms, m.sender_member_id, m.kind, m.reply_to,
-               sender.role AS sender_role, recipient.role AS recipient_role,
-               rc.msg_id AS acked
-        FROM messages m
-        LEFT JOIN members sender ON sender.id = m.sender_member_id
-        LEFT JOIN recipients r ON r.msg_id = m.id
-        LEFT JOIN members recipient ON recipient.id = r.member_id
-        LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
-        ORDER BY m.id, r.member_id
-        """
-    ):
-        msg_id = int(row["id"])
-        if not out or out[-1]["msg_id"] != msg_id:
-            out.append({
-                "msg_id": msg_id,
-                "created_at": clockmod.iso(int(row["created_ms"])),
-                "sender": messaging.SYSTEM if row["sender_member_id"] is None else str(row["sender_role"]),
-                "kind": str(row["kind"]),
-                "reply_to": int(row["reply_to"]) if row["reply_to"] is not None else None,
-                "recipients": [],
-                "pending": [],
-            })
-        if row["recipient_role"] is not None:
-            role = str(row["recipient_role"])
-            out[-1]["recipients"].append(role)
-            if row["acked"] is None:
-                out[-1]["pending"].append(role)
-    return {"events": out}
+    started_tx = not store._in_tx
+    if started_tx:
+        store.conn.execute("BEGIN DEFERRED")
+    try:
+        out: list[dict[str, Any]] = []
+        for row in store.all(
+            """
+            SELECT m.id, m.created_ms, m.sender_member_id, m.kind, m.reply_to,
+                   sender.role AS sender_role, recipient.role AS recipient_role,
+                   rc.msg_id AS acked
+            FROM messages m
+            LEFT JOIN members sender ON sender.id = m.sender_member_id
+            LEFT JOIN recipients r ON r.msg_id = m.id
+            LEFT JOIN members recipient ON recipient.id = r.member_id
+            LEFT JOIN receipts rc ON rc.msg_id = r.msg_id AND rc.member_id = r.member_id
+            ORDER BY m.id, r.member_id
+            """
+        ):
+            msg_id = int(row["id"])
+            if not out or out[-1]["msg_id"] != msg_id:
+                out.append({
+                    "msg_id": msg_id,
+                    "created_at": clockmod.iso(int(row["created_ms"])),
+                    "sender": messaging.SYSTEM if row["sender_member_id"] is None else str(row["sender_role"]),
+                    "kind": str(row["kind"]),
+                    "reply_to": int(row["reply_to"]) if row["reply_to"] is not None else None,
+                    "recipients": [],
+                    "pending": [],
+                })
+            if row["recipient_role"] is not None:
+                role = str(row["recipient_role"])
+                out[-1]["recipients"].append(role)
+                if row["acked"] is None:
+                    out[-1]["pending"].append(role)
+        busy = _busy_spans(store, now)
+        return {"events": out, "busy": busy}
+    finally:
+        if started_tx:
+            store.conn.execute("ROLLBACK")
