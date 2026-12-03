@@ -276,7 +276,7 @@ def test_agenthex_writes_nothing_else_into_the_workspace(bus: Bus) -> None:
     assert all(name.startswith(f"{BUS_DIR}/") for name in written), sorted(written)
 
 
-# ---- joining by key alone (D82, I91)
+# ---- joining by key alone (D83, I92)
 
 
 def _write_profile(directory: Path, role: str) -> Path:

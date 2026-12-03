@@ -65,7 +65,7 @@ def _key_hash_of(bus_dir: Path) -> str | None:
 
 
 def resolve_by_key(key: str, *, start: Path | None = None, override: str | None = None) -> Path:
-    """Locate a bus from its bus key (D82, I91).
+    """Locate a bus from its bus key (D83, I92).
 
     An explicit `--bus` or `AGENTHEX_BUS` still wins. Otherwise every registered
     bus (and any bus walking up from `start`, if not already registered) is checked
