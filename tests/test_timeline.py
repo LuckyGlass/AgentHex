@@ -226,6 +226,19 @@ def test_timeline_busy_spans_active_ended_and_expired(bus: Bus, clock: ManualClo
     assert rev_spans[0]["end_cause"] == "ejected"
     assert rev_spans[0]["note"] == "deep review"
 
+    # 5. Leaving while busy via CLI records cause `left` (not `call`).
+    bus.call("busy", "--as", "coder", "20m", "--note", "wrapping up")
+    clock.advance(2 * 60_000)
+    bus.call("leave", "--as", "coder", "--handoff", "done for today")
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl = owner.timeline(store, store.now)
+    coder_spans = [s for s in tl["busy"] if s["role"] == "coder"]
+    assert len(coder_spans) == 3
+    assert coder_spans[2]["ended_at"] is not None
+    assert coder_spans[2]["ended_at"] != coder_spans[2]["until_at"]
+    assert coder_spans[2]["end_cause"] == "left"
+    assert coder_spans[2]["note"] == "wrapping up"
+
 
 def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: ManualClock) -> None:
     """Older buses with `member.away` and no `member.busy_ended` still infer busy spans cleanly (I89)."""

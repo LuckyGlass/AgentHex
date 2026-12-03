@@ -2774,11 +2774,12 @@
       if (drag === null) return;
       const startX = drag.x0;
       const pointerId = drag.pointerId;
+      const target = drag.target;
       drag = null;
       flag(svg, "brushing", false);
       show(sel, false);
       show(label, false);
-      try { bg.releasePointerCapture(pointerId); } catch {}
+      try { target.releasePointerCapture(pointerId); } catch {}
       if (!commit || bus === null || !svg._geom) return;
       const endX = toSvgX(clientX);
       if (Math.abs(endX - startX) < 8) return;
@@ -2792,23 +2793,26 @@
       setTimelineScale(bus, "custom", from, to);
     };
 
-    bg.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !svg._geom) return;
-      event.preventDefault();
-      const x0 = toSvgX(event.clientX);
-      drag = { x0, pointerId: event.pointerId };
-      try { bg.setPointerCapture(event.pointerId); } catch {}
-      flag(svg, "brushing", true);
-      show(sel, true);
-      show(label, true);
-      updateBox(x0, x0);
-    });
-    bg.addEventListener("pointermove", (event) => {
-      if (drag === null) return;
-      updateBox(drag.x0, toSvgX(event.clientX));
-    });
-    bg.addEventListener("pointerup", (event) => endDrag(true, event.clientX));
-    bg.addEventListener("pointercancel", () => endDrag(false, 0));
+    const targets = svg._busy ? [bg, svg._busy] : [bg];
+    for (const target of targets) {
+      target.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !svg._geom) return;
+        event.preventDefault();
+        const x0 = toSvgX(event.clientX);
+        drag = { x0, pointerId: event.pointerId, target };
+        try { target.setPointerCapture(event.pointerId); } catch {}
+        flag(svg, "brushing", true);
+        show(sel, true);
+        show(label, true);
+        updateBox(x0, x0);
+      });
+      target.addEventListener("pointermove", (event) => {
+        if (drag === null) return;
+        updateBox(drag.x0, toSvgX(event.clientX));
+      });
+      target.addEventListener("pointerup", (event) => endDrag(true, event.clientX));
+      target.addEventListener("pointercancel", () => endDrag(false, 0));
+    }
   }
 
   function renderTimeline() {

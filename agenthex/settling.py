@@ -41,7 +41,9 @@ def load_rules() -> None:
     from agenthex.rules import members, messages, packages, presence  # noqa: F401
 
 
-def settle(store: Store, now: int, *, actor_id: int | None = None) -> int:
+def settle(
+    store: Store, now: int, *, actor_id: int | None = None, busy_end_cause: str = "call"
+) -> int:
     """Settle what is due, oldest first. Returns how many deadlines were run.
 
     Must be called inside the transaction of the call that triggered it.
@@ -49,7 +51,7 @@ def settle(store: Store, now: int, *, actor_id: int | None = None) -> int:
     if actor_id is not None:
         from agenthex.rules.presence import touch
 
-        touch(store, now, actor_id)
+        touch(store, now, actor_id, busy_end_cause=busy_end_cause)
     ran = 0
     while True:
         due = pending.take_due(store, now)

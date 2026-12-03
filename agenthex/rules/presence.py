@@ -74,7 +74,7 @@ def record_busy_ended(
     )
 
 
-def touch(store: Store, now: int, member_id: int) -> None:
+def touch(store: Store, now: int, member_id: int, *, busy_end_cause: str = "call") -> None:
     """The first step of a settling made for a member: its call is the proof of life.
 
     Refreshes its last-seen time, ends its `busy`, brings it back if it was
@@ -83,7 +83,7 @@ def touch(store: Store, now: int, member_id: int) -> None:
     row = store.member(member_id)
     if row is None:
         return
-    record_busy_ended(store, now, row, cause="call")
+    record_busy_ended(store, now, row, cause=busy_end_cause)
     if row["state"] == UNREACHABLE:
         store.run("UPDATE members SET state = ? WHERE id = ?", (PRESENT, member_id))
         events.record(store, now, events.MEMBER_BACK, f"member:{member_id}", member_id)

@@ -1250,7 +1250,7 @@ svg.tl .lane-label.system { fill: var(--k-notice); }
 svg.tl .lane-n { fill: var(--dim); font-size: 10.5px; opacity: .85; }
 svg.tl .now-line { stroke: rgba(96, 165, 250, .35); stroke-width: 1; stroke-dasharray: 3 4; }
 svg.tl .now-cap { fill: var(--accent); filter: drop-shadow(0 0 5px rgba(96, 165, 250, .75)); }
-svg.tl .busy-bar { cursor: default; }
+svg.tl .busy-bar { cursor: crosshair; }
 svg.tl .busy-solid {
   fill: rgba(129, 140, 248, .28);
   stroke: rgba(129, 140, 248, .72);

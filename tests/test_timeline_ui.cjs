@@ -172,3 +172,43 @@ test('applyCollapsibleSection updates aria-expanded, collapsed class and body vi
   assert.equal(cardClasses.has('collapsed'), false);
   assert.equal(bodyAttrs.has('hidden'), false);
 });
+
+test('attachTimelineBrush allows starting a drag-zoom directly on the busy bar layer', () => {
+  const makeTarget = () => {
+    const handlers = new Map();
+    return {
+      addEventListener(type, fn) { handlers.set(type, fn); },
+      dispatch(type, ev) { const fn = handlers.get(type); if (fn) fn(ev); },
+      setPointerCapture() {},
+      releasePointerCapture() {},
+    };
+  };
+  const bg = makeTarget();
+  const busy = makeTarget();
+  const sel = { toggleAttribute() {}, setAttribute() {} };
+  const label = { toggleAttribute() {}, setAttribute() {}, textContent: '' };
+  const svg = {
+    _brushBg: bg,
+    _busy: busy,
+    _brushSel: sel,
+    _brushLabel: label,
+    _geom: { W: 1000, H: 200, TOP: 32, plotLeft: 100, plotRight: 900, t0: 1000, t1: 9000 },
+    getBoundingClientRect() { return { left: 0, width: 1000 }; },
+    classList: { toggle() {} },
+  };
+  let applied = null;
+  const attach = helper('attachTimelineBrush', {
+    bus: { id: 'bus' },
+    attr: () => {},
+    text: () => {},
+    fmtClock: String,
+    flag: () => {},
+    show: () => {},
+    setTimelineScale: (b, scale, from, to) => { applied = { scale, from, to }; },
+  });
+  attach(svg);
+  busy.dispatch('pointerdown', { button: 0, clientX: 300, pointerId: 1, preventDefault() {} });
+  busy.dispatch('pointermove', { clientX: 500 });
+  busy.dispatch('pointerup', { clientX: 500 });
+  assert.deepEqual(applied, { scale: 'custom', from: 3000, to: 5000 });
+});
