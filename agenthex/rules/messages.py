@@ -15,6 +15,7 @@ owes the answer from the moment the ask is sent.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -221,7 +222,21 @@ def send(
         out["busy_recipients"] = busy_recipients
     if ask is not None and _settle_answer(store, now, actor, ask):
         out["settled"] = int(ask["id"])
+    elif reply_to is not None:
+        _ack_replied(store, now, actor, reply_to)
     return out
+
+
+def _ack_replied(store: Store, now: int, actor: sqlite3.Row, reply_to: int) -> None:
+    """Replying to a message is proof of receipt (D77). Open proposals still need a vote."""
+    parent = store.message(reply_to)
+    if parent is None:
+        return
+    if parent["kind"] in messaging.PROPOSAL_KINDS and parent["closed_ms"] is None:
+        return
+    me = int(actor["id"])
+    if store.one("SELECT 1 FROM recipients WHERE msg_id = ? AND member_id = ?", (reply_to, me)) is not None:
+        messaging.add_receipt(store, now, reply_to, me)
 
 
 # ---- replying
@@ -323,6 +338,37 @@ def _busy(actor: sqlite3.Row, now: int) -> bool:
     return until is not None and int(until) > now
 
 
+_AUTO_ACK_SYSTEM_KINDS = ("notice", "warning", "probe")
+
+
+def _is_offer_announcement(row: sqlite3.Row) -> bool:
+    if row["kind"] == "offer":
+        return True
+    raw = row["data"]
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and "offer_round" in data
+
+
+def _auto_ackable(row: sqlite3.Row) -> bool:
+    """Messages that owe no further action are acknowledged on delivery by `recv` (D77).
+
+    Proposals need a vote, asks need a reply, and package offers use explicit `ack` to
+    decline a round (D43). Everything else (`notice`, `warning`, `probe`, and member
+    informs) is acknowledged automatically when returned on a running bus.
+    """
+    kind = str(row["kind"])
+    if kind in _AUTO_ACK_SYSTEM_KINDS:
+        return True
+    if kind in messaging.SYSTEM_KINDS:
+        return False
+    return row["answer_mode"] is None and not _is_offer_announcement(row)
+
+
 def _free_ask(row: sqlite3.Row) -> bool:
     """An ask that needs one answer and that nobody holds: the next member to be
     returned it holds it."""
@@ -385,6 +431,8 @@ def recv(
                 )
                 if taken is None:
                     events.record(store, now, events.ASK_FETCHED, f"msg:{int(row['id'])}", me)
+            if _auto_ackable(row):
+                messaging.add_receipt(store, now, int(row["id"]), me)
     if hold:
         _take_hold(store, now, me, rows)
     return {"role": actor["role"], "messages": [messaging.member_view(store, row) for row in rows]}

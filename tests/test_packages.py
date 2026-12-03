@@ -63,8 +63,9 @@ def test_open_to_all_and_make_and_take(two: Bus) -> None:
     opened = result["package"]
     wp_id = opened["wp_id"]
     assert (opened["state"], opened["round"], result["announced_to"]) == ("open", 2, ["planner"])
-    assert mail(two, "coder", wp_id, "offer") == []
-    made, = mail(two, "coder", wp_id, "report")
+    coder_mail = [m for m in two.inbox("coder") if m.get("about") == f"package:{wp_id}"]
+    assert [m for m in coder_mail if m["kind"] == "offer"] == []
+    made, = [m for m in coder_mail if m["kind"] == "report"]
     assert made["sender"] == "planner"
     offer, = mail(two, "planner", wp_id, "offer")
     assert offer["sender"] == "System"
@@ -148,7 +149,9 @@ def test_offer_warning_and_both_hard_deadlines(bus: Bus) -> None:
     assert len(mail(bus, "coder", wp_id, "offer")) == 1
     bus.tick(15 * MINUTE)
     assert package(bus, wp_id)["state"] == "failed"
-    assert len(mail(bus, "coder", wp_id, "warning")) == 2
+    # First warning was auto-acked on recv; second round's warning arrives now.
+    assert len(mail(bus, "coder", wp_id, "warning")) == 1
+    assert len(bus.sql("SELECT id FROM messages WHERE kind = 'warning' AND about = ? AND to_spec = 'coder'", f"package:{wp_id}")) == 2
     assert mail(bus, "coder", wp_id, "notice") == []
 
 
@@ -185,7 +188,8 @@ def test_delivery_warning_extend_and_hard_deadline(bus: Bus) -> None:
     bus.tick(60 * MINUTE)
     assert package(bus, wp_id)["state"] == "taken"
     bus.tick(MINUTE, times=2)
-    assert len(mail(bus, "coder", wp_id, "warning")) == 2
+    assert len(mail(bus, "coder", wp_id, "warning")) == 1
+    assert len(bus.sql("SELECT id FROM messages WHERE kind = 'warning' AND about = ? AND to_spec = 'coder'", f"package:{wp_id}")) == 2
     bus.tick(60 * MINUTE)
     reopened = package(bus, wp_id)
     assert (reopened["state"], reopened["assignee"], reopened["delivery_time"]) == ("open", None, None)
@@ -235,8 +239,8 @@ def test_give_back_and_drop(two: Bus) -> None:
     returned = change(two, "coder", "release", wp_id, "--note", "Needs more time")["package"]
     assert returned["state"] == "open" and not returned["paths"][0]["locked"]
     assert returned["note"]["text"] == "Needs more time"
-    for role in ("planner", "coder"):
-        assert any("Needs more time" in msg["body"] for msg in mail(two, role, wp_id, "report"))
+    assert any("Needs more time" in msg["body"] for msg in mail(two, "planner", wp_id, "report"))
+    assert mail(two, "coder", wp_id, "report") == []  # D79: no self-delivery
     change(two, "coder", "take", wp_id)
     assert change(two, "coder", "drop", wp_id, "--reason", "x", ok=False)["error"]["code"] == "not_requester"
     assert change(two, "planner", "drop", wp_id, "--reason", " ", ok=False)["error"]["code"] == "invalid_argument"
@@ -301,3 +305,37 @@ def test_unreachable_keeps_packages_and_successor_gets_them(bus: Bus) -> None:
         assert inherited[key] == before[key]
     assert len(mail(bus, "coder", offered, "report")) == 1
     assert change(bus, "coder", "take", offered)["package"]["state"] == "taken"
+
+
+def test_redeliver_updates_delivered_package_without_rework(two: Bus) -> None:
+    wp_id = make(two, "--named", "coder", "--path", "a.py")["package"]["wp_id"]
+    change(two, "coder", "take", wp_id)
+    first = change(two, "coder", "deliver", wp_id, "--note", "v1")["package"]
+    assert first["state"] == "delivered" and first["note"]["text"] == "v1"
+    # D78: assignee can re-deliver directly without waiting for rework.
+    second = change(two, "coder", "deliver", wp_id, "--note", "v2")["package"]
+    assert second["state"] == "delivered" and second["note"]["text"] == "v2"
+    reports = mail(two, "planner", wp_id, "report")
+    assert any("v2" in msg["body"] for msg in reports)
+
+
+def test_no_self_delivery_and_end_round_withdraws_offers(two: Bus) -> None:
+    wp_id = make(two, "--path", "a.py")["package"]["wp_id"]
+    offer_id = two.sql("SELECT id FROM messages WHERE kind = 'offer' AND about = ?", f"package:{wp_id}")[0]["id"]
+    # Planner takes its own package: no self-delivery for take, deliver, or accept (D79).
+    change(two, "planner", "take", wp_id)
+    # Unacknowledged offer recipients are withdrawn when the round ends (D79).
+    pending_recips = two.sql("SELECT * FROM recipients WHERE msg_id = ? AND withdrawn_ms IS NULL", offer_id)
+    assert pending_recips == []
+    change(two, "planner", "deliver", wp_id, "--note", "done")
+    change(two, "planner", "accept", wp_id)
+    assert mail(two, "planner", wp_id, "report") == []
+
+
+def test_offer_overdue_warning_skipped_when_busy(bus: Bus) -> None:
+    add_member(bus, "planner", poll_interval_ms=60 * MINUTE)
+    add_member(bus, "coder", poll_interval_ms=60 * MINUTE)
+    wp_id = make(bus, "--named", "coder")["package"]["wp_id"]
+    bus.call("busy", "--as", "coder", "20m", "--note", "working on another package")
+    bus.tick(10 * MINUTE)
+    assert bus.sql("SELECT id FROM messages WHERE kind = 'warning' AND about = ?", f"package:{wp_id}") == []

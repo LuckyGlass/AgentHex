@@ -573,9 +573,9 @@ def _admit(store: Store, now: int, msg: sqlite3.Row) -> None:
     _keep(store, msg_id, member=member_id)
     presence.arm_quiet(store, now, member_id)
 
-    lines = [f"{role} joined the bus.", *_profile_lines(profile)]
+    body = f"{role} joined the bus."
     if succeeded is not None:
-        lines[0] = (
+        body = (
             f"A new session joined as {role}. It takes the place of the one that was unreachable."
         )
     others = [int(m["id"]) for m in store.present_members() if int(m["id"]) != member_id]
@@ -583,7 +583,7 @@ def _admit(store: Store, now: int, msg: sqlite3.Row) -> None:
         store,
         now,
         others,
-        "\n".join(lines),
+        body,
         about=f"member:{member_id}",
         data={"member": member_id, "profile": profile},
     )

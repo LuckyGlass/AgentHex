@@ -193,42 +193,48 @@ def test_recv_returns_warnings_then_the_systems_mail_then_ordinary_mail(bus: Bus
     members(bus, "planner", "coder")
     bus.send("planner", "coder", "Where does the build fail?")
     bus.tick(15 * MINUTE)  # Nobody answered: the sender alone is told, by a notice.
-    [notice] = bus.inbox("planner")
     report = bus.send("coder", "planner", "The build log.", kind="report")["msg_id"]
     asked = bus.send("coder", "planner", "Which target?")["msg_id"]
-    assert ids(bus.inbox("planner")) == [notice["msg_id"], report, asked]
     bus.tick(10 * MINUTE)  # `asked` is overdue: a warning to planner.
-    warning = bus.inbox("planner")[0]
     later = bus.send("coder", "planner", "And the test log.", kind="report")["msg_id"]
     mail = bus.inbox("planner")
-    assert ids(mail) == [warning["msg_id"], notice["msg_id"], report, asked, later]
     assert kinds(mail) == ["warning", "notice", "report", "question", "report"]
     assert [message["sender"] for message in mail] == ["System", "System", "coder", "coder", "coder"]
+    warning, notice = mail[0], mail[1]
+    assert ids(mail) == [warning["msg_id"], notice["msg_id"], report, asked, later]
     assert (warning["kind"], warning["about"]) == ("warning", about(asked))
 
 
 def test_recv_takes_a_limit_and_an_after(bus: Bus) -> None:
     members(bus, "planner", "coder")
-    reports = [bus.send("coder", "planner", f"Part {n}.", kind="report")["msg_id"] for n in range(3)]
-    asked = bus.send("coder", "planner", "Which target?")["msg_id"]  # planner owes an answer
-    bus.tick(10 * MINUTE)  # a warning to planner
-    warning = bus.inbox("planner")[0]["msg_id"]
-    assert ids(inbox(bus, "planner", limit=2)) == [warning, reports[0]]
-    assert ids(inbox(bus, "planner", after=reports[0])) == [warning, *reports[1:], asked]
-    assert ids(inbox(bus, "planner", after=reports[0], limit=1)) == [warning]
-    assert ids(inbox(bus, "planner", after=warning)) == []
+    asks = [bus.send("coder", "planner", f"Question {n}?")["msg_id"] for n in range(3)]
+    bus.tick(10 * MINUTE)  # warnings to planner for each ask
+    all_mail = inbox(bus, "planner", limit=1)
+    assert len(all_mail) == 1
+    assert all_mail[0]["kind"] == "warning"
+    # The remaining two warnings plus the three questions are still unacked.
+    after_first_ask = inbox(bus, "planner", after=asks[0])
+    assert [m["msg_id"] for m in after_first_ask if m["kind"] == "question"] == asks[1:]
+    # Questions stay unacked across recv calls, so limit/after continue to work on them.
+    assert ids(inbox(bus, "planner", limit=2)) == asks[:2]
+    assert ids(inbox(bus, "planner", after=asks[0], limit=1)) == [asks[1]]
+    assert ids(inbox(bus, "planner", after=asks[-1])) == []
     refused(bus, 2, "invalid_argument", "recv", "--as", "planner", "--limit", 0)
 
 
-def test_recv_never_acknowledges_anything(bus: Bus) -> None:
+def test_recv_auto_acknowledges_informs_and_notices_but_not_asks(bus: Bus) -> None:
     members(bus, "planner", "coder")
-    msg_id = bus.send("coder", "planner", "The build log.", kind="report")["msg_id"]
-    assert ids(bus.inbox("planner")) == [msg_id]
-    assert ids(bus.inbox("planner")) == [msg_id]
-    assert count(bus, "receipts", msg_id) == 0
-    bus.call("ack", "--as", "planner", "--msg-id", msg_id)
+    report_id = bus.send("coder", "planner", "The build log.", kind="report")["msg_id"]
+    ask_id = bus.send("coder", "planner", "Which target?")["msg_id"]
+    assert ids(bus.inbox("planner")) == [report_id, ask_id]
+    # Report was automatically acknowledged on recv; ask remains until answered or acked.
+    assert count(bus, "receipts", report_id) == 1
+    assert count(bus, "receipts", ask_id) == 0
+    assert ids(bus.inbox("planner")) == [ask_id]
+    # Replying to a message automatically acknowledges it too.
+    bus.send("planner", "coder", "Build target A.", kind="report", reply_to=ask_id)
+    assert count(bus, "receipts", ask_id) == 1
     assert bus.inbox("planner") == []
-    assert count(bus, "receipts", msg_id) == 1
 
 
 # ---- what a member is shown
