@@ -57,7 +57,7 @@ def open_probes(store: Store, member_id: int) -> list[sqlite3.Row]:
 def record_busy_ended(
     store: Store, now: int, member: sqlite3.Row | None, *, cause: str
 ) -> None:
-    """Record that an active `busy` mark ended before its declared `until` (D77, I88)."""
+    """Record that an active `busy` mark ended before its declared `until` (D78, I89)."""
     if member is None:
         return
     until = member["away_until_ms"]

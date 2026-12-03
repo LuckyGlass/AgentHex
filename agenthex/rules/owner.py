@@ -216,7 +216,7 @@ def _member_ref_id(ref: Any) -> int | None:
 
 
 def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
-    """Derive busy intervals for the timeline from events and current member rows (D77, I88)."""
+    """Derive busy intervals for the timeline from events and current member rows (D78, I89)."""
     members_by_id: dict[int, sqlite3.Row] = {
         int(m["id"]): m
         for m in store.all("SELECT id, role, away_until_ms, away_note, last_seen_ms FROM members")
@@ -322,12 +322,16 @@ def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
         is_current = member_away_until is not None and int(member_away_until) == until_ms
         if is_current and cur["note"] is None and member["away_note"]:
             cur["note"] = str(member["away_note"])
-        if now >= until_ms:
+        last_seen = int(member["last_seen_ms"])
+        if not is_current and cur["start_ms"] <= last_seen < until_ms:
+            # Ended early (e.g. via `recv` on an older bus without `member.busy_ended`);
+            # preserve this even after `now` passes `until_ms`.
+            cur["ended_ms"] = last_seen
+            cur["end_cause"] = "call"
+        elif now >= until_ms:
             cur["ended_ms"] = until_ms
             cur["end_cause"] = "expired"
         elif not is_current:
-            # Ended early (e.g. via `recv` on an older bus without `member.busy_ended`).
-            last_seen = int(member["last_seen_ms"])
             cur["ended_ms"] = max(cur["start_ms"], min(until_ms, last_seen))
             cur["end_cause"] = "call"
 
@@ -347,7 +351,7 @@ def _busy_spans(store: Store, now: int) -> list[dict[str, Any]]:
 
 
 def timeline(store: Store, now: int) -> dict[str, Any]:
-    """Minimal message events and busy spans for the panel's timeline (D74, D77, I85, I88).
+    """Minimal message events and busy spans for the panel's timeline (D74, D78, I85, I89).
 
     It is a read: returns the bus's full stream of minimal messages and busy
     intervals from one SQLite snapshot, omitting message bodies and receipt notes.

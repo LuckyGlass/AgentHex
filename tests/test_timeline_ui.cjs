@@ -107,3 +107,68 @@ test('timelineBounds reserves right-side headroom for active busy without changi
   assert.equal(withLong.t1, now + Math.round(HOUR * 0.3));
   assert.equal(withLong.t1 - withLong.t0, HOUR);
 });
+
+test('collapsible section defaults and resume validation behave cleanly', () => {
+  const SECTION_DEFAULTS = { packages: true, locks: false, log: false };
+  const isValid = helper('isValidSectionsResume', { SECTION_DEFAULTS });
+  assert.equal(isValid({ packages: false, locks: true, log: true }), true);
+  assert.equal(isValid({ locks: true }), true);
+  assert.equal(isValid(null), false);
+  assert.equal(isValid([]), false);
+  assert.equal(isValid({ locks: 'yes' }), false);
+
+  const stored = new Map();
+  const Resume = {
+    get(scope, key, fallback, validate) {
+      const val = stored.get(scope + ':' + key);
+      if (val === undefined) return fallback;
+      return validate(val) ? val : fallback;
+    },
+  };
+  const load = helper('loadSectionsResume', { SECTION_DEFAULTS, Resume, isValidSectionsResume: isValid });
+
+  assert.deepEqual(load('D:\\ws\\a'), { packages: true, locks: false, log: false });
+
+  stored.set('D:\\ws\\a:sections', { locks: true });
+  assert.deepEqual(load('D:\\ws\\a'), { packages: true, locks: true, log: false });
+
+  stored.set('D:\\ws\\b:sections', { packages: 'bad' });
+  assert.deepEqual(load('D:\\ws\\b'), { packages: true, locks: false, log: false });
+});
+
+test('applyCollapsibleSection updates aria-expanded, collapsed class and body visibility', () => {
+  const toggleAttrs = new Map();
+  const toggle = {
+    getAttribute(name) { return toggleAttrs.get(name) ?? null; },
+    setAttribute(name, val) { toggleAttrs.set(name, val); },
+  };
+  const bodyAttrs = new Set();
+  const body = {
+    toggleAttribute(name, on) { if (on) bodyAttrs.add(name); else bodyAttrs.delete(name); },
+  };
+  const cardClasses = new Set();
+  const card = {
+    classList: {
+      toggle(name, on) { if (on) cardClasses.add(name); else cardClasses.delete(name); },
+    },
+  };
+  const attr = helper('attr');
+  const flag = helper('flag');
+  const show = helper('show');
+  const apply = helper('applyCollapsibleSection', {
+    $: (sel) => sel === '.card-toggle' ? toggle : body,
+    attr,
+    flag,
+    show,
+  });
+
+  apply(card, false);
+  assert.equal(toggleAttrs.get('aria-expanded'), 'false');
+  assert.equal(cardClasses.has('collapsed'), true);
+  assert.equal(bodyAttrs.has('hidden'), true);
+
+  apply(card, true);
+  assert.equal(toggleAttrs.get('aria-expanded'), 'true');
+  assert.equal(cardClasses.has('collapsed'), false);
+  assert.equal(bodyAttrs.has('hidden'), false);
+});

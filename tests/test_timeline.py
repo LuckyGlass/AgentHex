@@ -171,7 +171,7 @@ def test_timeline_stays_consistent_when_a_member_joins_during_the_read(bus: Bus)
 
 
 def test_timeline_busy_spans_active_ended_and_expired(bus: Bus, clock: ManualClock) -> None:
-    """Timeline exposes active, early-ended, expired, and ejected busy spans with notes (D77, I88)."""
+    """Timeline exposes active, early-ended, expired, and ejected busy spans with notes (D78, I89)."""
     add_member(bus, "coder", poll_interval_ms=60_000)
     add_member(bus, "reviewer", poll_interval_ms=60_000)
 
@@ -228,9 +228,10 @@ def test_timeline_busy_spans_active_ended_and_expired(bus: Bus, clock: ManualClo
 
 
 def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: ManualClock) -> None:
-    """Older buses with `member.away` and no `member.busy_ended` still infer busy spans cleanly (I88)."""
+    """Older buses with `member.away` and no `member.busy_ended` still infer busy spans cleanly (I89)."""
     add_member(bus, "coder", poll_interval_ms=60_000)
     add_member(bus, "reviewer", poll_interval_ms=60_000)
+    add_member(bus, "planner", poll_interval_ms=60_000)
 
     with Store.open(bus.dir, clock=clock) as store:
         with store.transaction():
@@ -256,6 +257,19 @@ def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: Manu
                 "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
                 (t0 + 60_000, "member.away", f"member:{rev_id}", rev_id, json.dumps({"until_ms": until2, "capped": True})),
             )
+            # Legacy away ended early via `recv` (clears away_until_ms, updates last_seen_ms,
+            # writes no event): must keep early end even after `now` passes `until_ms`.
+            planner_id = int(store.one("SELECT id FROM members WHERE role = 'planner'")["id"])
+            until3 = t0 + 600_000
+            early_return = t0 + 180_000
+            store.run(
+                "UPDATE members SET away_until_ms = NULL, away_note = NULL, last_seen_ms = ? WHERE id = ?",
+                (early_return, planner_id),
+            )
+            store.run(
+                "INSERT INTO events (at_ms, kind, ref, actor_member_id, detail) VALUES (?, ?, ?, ?, ?)",
+                (t0, "member.away", f"member:{planner_id}", planner_id, json.dumps({"until_ms": until3, "capped": False})),
+            )
 
     clock.advance(240_000)
     with Store.open(bus.dir, readonly=True, clock=clock) as store:
@@ -268,3 +282,14 @@ def test_timeline_busy_legacy_fallback_without_ended_event(bus: Bus, clock: Manu
     assert by_role["reviewer"]["end_cause"] is None
     assert by_role["reviewer"]["note"] == "legacy active note"
     assert by_role["reviewer"]["capped"] is True
+    assert by_role["planner"]["end_cause"] == "call"
+    early_ended_before = by_role["planner"]["ended_at"]
+    assert early_ended_before is not None and early_ended_before != by_role["planner"]["until_at"]
+
+    # After `now` passes `until3`, planner's legacy early end must not flip to `expired`.
+    clock.advance(600_000)
+    with Store.open(bus.dir, readonly=True, clock=clock) as store:
+        tl_later = owner.timeline(store, store.now)
+    planner_later = next(s for s in tl_later["busy"] if s["role"] == "planner")
+    assert planner_later["end_cause"] == "call"
+    assert planner_later["ended_at"] == early_ended_before
