@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 
 from agenthex import clock as clockmod
@@ -54,7 +55,7 @@ def _key_hash_of(bus_dir: Path) -> str | None:
     """Read a bus's key hash without writing or settling. None if unreadable."""
     try:
         store = storemod.Store.open(bus_dir, readonly=True)
-    except (HexError, OSError):
+    except (HexError, OSError, sqlite3.Error):
         return None
     try:
         return str(store.bus()["key_hash"])

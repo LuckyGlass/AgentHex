@@ -424,3 +424,31 @@ def test_ambiguous_key_fails_and_explicit_bus_disambiguates(
     code, out = run(clock, "--bus", bus_b.dir, "join", "--as", "coder", "--profile", profile, "--key", bus_a.key)
     assert code == 0 and out["ok"] is True
     assert out["bus"] == str(bus_b.dir.resolve())
+
+
+def test_key_lookup_skips_unopenable_sqlite_candidate(
+    clock: ManualClock, tmp_path: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    ws_a = tmp_path / "unopenable-a"
+    ws_b = tmp_path / "good-b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    bus_a = Bus(clock, ws_a)
+    bus_b = Bus(clock, ws_b)
+
+    real_open = Store.open
+    blocked = bus_a.dir.resolve()
+
+    def guarded_open(bus_dir: Path | str, *args: Any, **kwargs: Any) -> Store:
+        if Path(bus_dir).resolve() == blocked and kwargs.get("readonly"):
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_open(bus_dir, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "open", staticmethod(guarded_open))
+
+    profile = _write_profile(elsewhere, "coder")
+    code, out = run(clock, "join", "--as", "coder", "--profile", profile, "--key", bus_b.key)
+    assert code == 0 and out["ok"] is True
+    assert out["bus"] == str(bus_b.dir.resolve())
