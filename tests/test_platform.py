@@ -1158,6 +1158,95 @@ def test_a_second_platform_cannot_share_the_port(
         "ok": False,
         "error": {"code": "port_taken", "message": said["error"]["message"], "details": {"port": port}},
     }
-    assert str(port) in said["error"]["message"]
+    assert f"http://{platform.HOST}:{port}/" in said["error"]["message"]
     assert opened == []
     assert threading.active_count() == threads_before
+
+
+def test_startup_banner_shows_url_and_adapts_to_color_and_encoding() -> None:
+    url = "http://127.0.0.1:7364/"
+    plain = platform.format_startup_banner(url, version="0.1.0", open_browser=True, color=False, unicode=True)
+    assert url in plain
+    assert "AgentHex v0.1.0" in plain
+    assert "opened" in plain
+    assert "Press Ctrl+C to stop." in plain
+    assert "\x1b[" not in plain
+
+    styled = platform.format_startup_banner(url, version="0.1.0", open_browser=False, color=True, unicode=True)
+    assert url in styled
+    assert "disabled (--no-open)" in styled
+    assert "\x1b[" in styled
+
+    ascii_only = platform.format_startup_banner(url, version="0.1.0", open_browser=False, color=False, unicode=False)
+    assert url in ascii_only
+    assert ascii_only.isascii()
+    assert platform.format_shutdown_notice(color=False, unicode=False).isascii()
+
+
+def test_terminal_helpers_respect_encoding_tty_and_no_color(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Stream:
+        def __init__(self, encoding: str, tty: bool) -> None:
+            self.encoding = encoding
+            self._tty = tty
+
+        def isatty(self) -> bool:
+            return self._tty
+
+    assert platform._supports_unicode(_Stream("utf-8", True)) is True  # type: ignore[arg-type]
+    assert platform._supports_unicode(_Stream("cp1252", True)) is False  # type: ignore[arg-type]
+    assert platform._supports_unicode(_Stream("ascii", True)) is False  # type: ignore[arg-type]
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert platform._resolve_terminal_style(_Stream("utf-8", False)) == (False, None)  # type: ignore[arg-type]
+
+    assert platform.format_terminal_title(7364) == "AgentHex :7364"
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert platform._resolve_terminal_style(_Stream("utf-8", True)) == (False, None)  # type: ignore[arg-type]
+
+
+def test_set_terminal_title_skips_non_tty_and_restores_on_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Buf(io.StringIO):
+        def __init__(self, tty: bool) -> None:
+            super().__init__()
+            self._tty = tty
+
+        def isatty(self) -> bool:
+            return self._tty
+
+    non_tty = _Buf(False)
+    assert platform._set_terminal_title("AgentHex :7364", non_tty, vt=True) is None
+    assert non_tty.getvalue() == ""
+
+    tty = _Buf(True)
+    monkeypatch.setattr(platform.os, "name", "posix")
+    restore = platform._set_terminal_title("AgentHex :7364", tty, vt=True)
+    assert restore is not None
+    assert tty.getvalue() == "\x1b[22;0t\x1b]0;AgentHex :7364\x07"
+    restore()
+    assert tty.getvalue() == "\x1b[22;0t\x1b]0;AgentHex :7364\x07\x1b[23;0t"
+
+
+def test_serve_prints_url_banner_on_start_and_notice_on_stop(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Starting the platform prints its URL and stops cleanly with a notice (I87)."""
+    opened: list[str] = []
+    monkeypatch.setattr(platform.webbrowser, "open", lambda address: opened.append(address))
+
+    def _stop_immediately(self: platform.Server, poll_interval: float = 0.5) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(platform.Server, "serve_forever", _stop_immediately)
+
+    code = platform.serve(port=0, open_browser=True)
+
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert err == ""
+    assert len(opened) == 1
+    assert opened[0].startswith(f"http://{platform.HOST}:")
+    assert opened[0] in out
+    assert "Press Ctrl+C to stop." in out
+    assert "AgentHex stopped." in out
+    assert platform.read_mark() is None
