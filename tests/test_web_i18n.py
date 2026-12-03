@@ -69,6 +69,36 @@ def test_a_cards_note_sits_behind_its_info_button() -> None:
         assert note.group(1) == name.group(1), tag
 
 
+def test_collapsible_cards_default_states_and_structure() -> None:
+    """D77/I88: Packages starts expanded; Locks and Message log start collapsed."""
+    html_src = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+
+    expected = [
+        ("packages-card", "packages", "packages-body-wrap", True),
+        ("locks-card", "locks", "locks-body-wrap", False),
+        ("log-card", "log", "log-body-wrap", False),
+    ]
+    for card_id, section_name, body_id, default_open in expected:
+        pattern = rf'<section\b[^>]*id="{card_id}"[^>]*>.*?</section>'
+        match = re.search(pattern, html_src, re.DOTALL)
+        assert match is not None, f"missing section {card_id}"
+        block = match.group(0)
+        assert f'data-collapsible="{section_name}"' in block, block
+        assert f'aria-controls="{body_id}"' in block, block
+        expected_expanded = "true" if default_open else "false"
+        assert f'aria-expanded="{expected_expanded}"' in block, block
+        if default_open:
+            assert 'class="card collapsible"' in block, block
+            assert f'id="{body_id}">' in block, block
+        else:
+            assert 'class="card collapsible collapsed"' in block, block
+            assert f'id="{body_id}" hidden>' in block, block
+        # Info button must sit outside the toggle button so pointing/clicking it never toggles the card.
+        toggle_end = block.index("</button>")
+        info_start = block.index('class="info"')
+        assert info_start > toggle_end, block
+
+
 def test_real_web_assets_including_i18n_are_served(clock) -> None:
     server = platform.Server(("127.0.0.1", 0), platform.Handler)
     plat = platform.Platform(clock=clock, token="test-token")
