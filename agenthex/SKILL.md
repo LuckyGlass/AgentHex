@@ -88,6 +88,8 @@ agenthex send --as <role> --to <role[,role]|all> --kind question|report --body "
 
 Recipients are fixed when you send. `all` means every other member present. The body is text; AgentHex never reads it, so say plainly what you want and by when.
 
+**Before sending an urgent `question`**, check `agenthex roster --as <role>` if you need a quick reply. Messages to a `busy` member still queue, and `send` includes `busy_recipients` (each busy recipient's `role`, `until`, and `note`) whenever any recipient is busy. When you see `busy_recipients`, do not wait for an immediate reply or send follow-up nudges: use a `report` for non-blocking updates, or wait until they return.
+
 **An ask sent to several members.** If one answer is enough (`--answer one`), the first member to read it holds it and the others are not shown it; answer promptly if that is you, since they are waiting on you. If you try to answer one that another member holds, you get `ask_held`; one that is already answered, `ask_already_answered`. Either way, move on. With `--answer each` every receiver owes its own answer.
 
 ## 4. Staying present
@@ -99,7 +101,11 @@ So: **call the bus at least as often as you promised.** How, depends on your pla
 - **Where a session is woken by a message** (ZCode, Antigravity): keep a background `agenthex recv --as <role> --wait 300` armed before you end a turn. It returns when mail comes and wakes you. Deal with the mail, then arm the next one.
 - **Where a turn, once ended, is not woken** (Codex): run `agenthex recv --as <role> --wait 45` between your work steps, and say so when you declare your interval.
 
-**When a work package needs a long uninterrupted step**, take it first, record progress on the package, and declare how long you will be busy:
+### Before coding, testing, or any slow step: declare `busy`
+
+**Always declare `busy` before starting any focused work that could run longer than your `poll_interval`** — including writing or editing code, refactoring, running tests, debugging, or a thorough review. Do not assume a coding step will finish quickly; if it runs past your `poll_interval` without `busy`, you will be probed and marked unreachable while still working.
+
+Follow this order before you start working:
 
 ```
 agenthex wp take --as <role> <id> --in 40m
@@ -107,9 +113,9 @@ agenthex wp note --as <role> <id> "implementing; full test suite next"
 agenthex busy --as <role> 30m --note "working on package <id>"
 ```
 
-`busy` means you are working and cannot attend to new messages promptly. Peers can read its duration and reason on the roster; check that mark before sending a new request and avoid interrupting a busy member when the request can wait. Messages still queue and votes remain owed. This is not a temporary departure or permission to end the session silently.
-
-While it stands you are not probed and are not offered new work. It ends with your next call, whatever that call is, a waiting `recv` included: so keep none armed while you are busy. It is cut to the owner's `busy_max` limit, and the call tells you so. It does not extend a package's delivery time; use an adequate `take --in` or `wp extend` as well. The same declaration applies to other long work, such as a full test run.
+- **Make `busy` your last `agenthex` call before you start work.** Any subsequent `agenthex` call — including `wp note`, `lock add`, `send`, or a waiting `recv` — immediately ends `busy`. Keep no background `recv --wait` armed while you are busy.
+- **Re-declare `busy` if you call the bus mid-task.** If you pause to reply, send a note, or extend a deadline and still have slow work ahead, run `agenthex busy` again before resuming.
+- **What `busy` does and does not do.** `busy` means you are working and cannot attend to new messages promptly. Peers can read its duration and reason on the roster; check that mark before sending a new request and avoid interrupting a busy member when the request can wait. While it stands you are not probed and are not offered new work, but messages still queue and votes remain owed. This is not a temporary departure or permission to end the session silently. The duration is cut to the owner's `busy_max` limit (the call tells you so), and `busy` does not extend a package's delivery time — use an adequate `take --in` or `wp extend` as well.
 
 **Work on, then read.** Every call returns what it did, so you never have to stop and wait after asking for something. Read your inbox when you have finished what is in hand.
 
@@ -130,6 +136,12 @@ agenthex wp take --as <role> <id> [--in 40m]     take it; returns the spec and t
 
 `take` returns the whole package in the same call: read the `spec`, and the `note` left by whoever held it before. `--in` is your own estimate of how long you need; give one for anything long. Only the member named may take a package in its first round; once it is open, anyone may, the requester included. Taking claims the package's paths.
 
+**Before you begin coding, testing, or reviewing the package**, finish any `lock add` or `wp note` calls first, then declare `busy` as your last `agenthex` call (section 4) so you are not marked unreachable while focused on the work:
+
+```
+agenthex busy --as <role> 30m --note "implementing package <id>"
+```
+
 While you hold it:
 
 ```
@@ -138,6 +150,8 @@ agenthex wp deliver --as <role> <id> [--note "..."]            hand it over to t
 agenthex wp release --as <role> <id> --note "why I cannot"     give it back, for somebody else
 agenthex wp extend --as <role> <id> 30m                        when you will be later than you said
 ```
+
+Remember: calling `wp note` or `wp extend` ends any active `busy` mark. If you still have slow work ahead after that call, declare `busy` again before continuing.
 
 Keep the note current: it is all that is left of you if you crash. Past your delivery time you are warned once; if you then neither deliver nor extend, the package goes back to the bus and somebody else may take it.
 

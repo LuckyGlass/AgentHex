@@ -369,6 +369,7 @@ Member states: `present`, `unreachable`, `left`, `replaced`, `ejected`. A member
 
 - **It is not probed.** During the declared time it is sent no probe and is not marked unreachable.
 - **It is not offered work.** It is not made the holder of an ask, and it is left out when a package is offered to every member present.
+- **Senders are told it is busy, and it is not warned on reply timeouts.** Messages still queue and `hard_due` still runs, but `send` includes `busy_recipients` (each busy recipient's role, `until`, and `note`) so the sender knows not to expect an immediate reply, and `reply_overdue` warnings are skipped for recipients that are `busy` when `due` passes (D76).
 - **It still owes its votes**, and it still receives every message; it reads them when it returns.
 - **It ends by itself.** The member's next call ends it, whatever the call is. A `recv` that is waiting is a call too (I23): a member that has declared `busy` keeps none armed, which the skill says (section 17.1).
 - **It does not last forever.** Past the declared time the member is treated like any other: if one more interval passes without a call, it is probed, and marked unreachable if the probe is not answered (I22).
@@ -476,7 +477,7 @@ A warning is a specialised message from the System. Its kind is `warning`, its b
 
 | Warning | Trigger | Ends when |
 | --- | --- | --- |
-| Reply overdue | the member owes an answer to an ask and has not given it by the `due` | the ask is answered, or withdrawn |
+| Reply overdue | the member owes an answer to an ask, is not `busy`, and has not answered by the `due` (D76) | the ask is answered, or withdrawn |
 | Vote overdue | a proposal has waited for the member's vote longer than `vote_due` | the member votes, or the proposal is settled or withdrawn |
 | Offer overdue | a package is offered to the member and it has not taken it by `offer_due` | the member takes the package, or the round ends |
 | Delivery overdue | the member holds a package and its delivery time has passed without a delivery | the member delivers, sets a later time, or the package returns to `open` |
@@ -953,6 +954,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D73 | A card's note behind an info button | The note on how a card is read, such as the timeline's, is not written out in the card's heading: written out, the notes crowded the page. Each sits behind an info button at the end of its heading and is shown when the owner points at the button. | agreed, 2026-12-02 |
 | D74 | Multi-scale timeline with minimal events | The timeline supports five scales: `all`, `24h`, `1h` (default), `5m`, and `custom` (via direct drag-to-zoom on the timeline or explicit bounds). The message log continues to load the newest 200 full messages by default, while the timeline loads the bus's full stream of minimal events (only the fields needed to render) and fetches full message details on demand when an event is selected. | agreed, 2026-12-02 |
 | D75 | General panel resume | The web panel maintains a reusable `resume` concept that remembers the owner's view state across reloads and visits (starting with the timeline scale and custom window), extensible to future panel preferences without modifying bus state or the registry. | agreed, 2026-12-02 |
+| D76 | Sending to busy members | Messages to a `busy` member are still allowed and queued, but `send` returns `busy_recipients` (`role`, `until`, `note`) whenever any recipient is `busy` so the sender knows not to expect an immediate reply. When an ask's `due` passes, `reply_overdue` warnings are skipped for recipients that are currently `busy`; `hard_due` withdrawal, `vote_overdue`, and `delivery_overdue` continue as before. | agreed, 2026-12-03 |
 
 ### 21.2 Led: implementation decisions
 
