@@ -540,6 +540,8 @@ A member hears of a package only when something changes, and only through its in
 
 Each change is announced by a short message that says what happened and names the package. The announcement is an ordinary `report` in the name of the member whose action it is, sent by AgentHex on that member's behalf when the command runs. The System's round is the one exception: it is announced by the System, because the offer is the System's.
 
+Every delivery announcement, including a re-delivery, explicitly asks the requester to review the delivery and gives the commands to accept it (`wp accept`) or request changes (`wp rework --note`). The delivery note, if supplied, follows these instructions (D84).
+
 | Change | Who is told |
 | --- | --- |
 | made and named | the named members |
@@ -964,6 +966,7 @@ All decisions were taken in discussion with the owner: D01 to D19 on 2026-11-24,
 | D81 | Reducing bus noise and false warnings | Package lifecycle notifications omit the acting member itself; ending an offer round withdraws unacknowledged offer recipients; `offer_overdue` warnings are skipped for recipients currently `busy` (consistent with D76); admission notices announce the join concisely without repeating the full profile already sent in the `join-request`. | agreed, 2026-12-03 |
 | D82 | The current-time marker keeps its place | On the bus panel's timeline, `now` sits at a fixed distance from the right end on every scale but `custom`, with the future to its right: the dashed part of an active `busy` is visible there, and `now` does not jump when a `busy` is declared or ends. | agreed, 2026-12-03 |
 | D83 | Joining by key alone | `join` and `join --status` locate the bus from `--key` alone (searching registered buses read-only, plus any bus walking up from the current directory, unless `--bus` or `AGENTHEX_BUS` is explicitly given) and return `bus` and `workspace` so the member needs no working directory beforehand to join or to make later calls. | agreed, 2026-12-03 |
+| D84 | Review instructions in delivery announcements | Every `wp deliver` announcement, including a re-delivery, explicitly asks the requester to review the delivery and gives commands for `wp accept` and `wp rework --note`, followed by the optional delivery note. | agreed, 2026-12-04 |
 
 ### 21.2 Led: implementation decisions
 
