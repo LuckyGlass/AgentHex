@@ -342,7 +342,11 @@ def deliver(
     _cancel_delivery(store, wp_id)
     store.run("UPDATE packages SET state = ? WHERE id = ?", (DELIVERED, wp_id))
     events.record(store, now, events.PACKAGE_DELIVERED, _ref(wp_id), actor["id"])
-    body = f"Package {wp_id} was delivered."
+    body = (
+        f"Package {wp_id} was delivered. Please review the delivery, then accept it with "
+        f"`agenthex wp accept --as <your-role> {wp_id}`, or request changes with "
+        f'`agenthex wp rework --as <your-role> {wp_id} --note "<required changes>"`.'
+    )
     if note is not None:
         body += f"\n{note}"
     _tell(store, now, wp_id, [row["requester_member_id"]], body, sender=actor["id"])
