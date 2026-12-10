@@ -28,6 +28,14 @@ The owner gives you three things: the **bus key**, the **role** you take, and wh
 
 If a call fails with `agenthex_not_running`, the owner's AgentHex is not running and nothing on a bus can be changed. Tell the owner and wait. Do not retry in a loop.
 
+### Codex on Windows: sandbox access
+
+When the bus is outside Codex's permitted workspace, run AgentHex CLI calls outside the sandbox using the execution tool's `sandbox_permissions: "require_escalated"` option and a reason explaining that the call accesses the owner's local bus. This applies to joining, `join --status`, and later member calls, including `recv --wait`, `busy`, and `leave`. Keep coding and testing under their usual permissions; only bus calls need this access. Follow the execution tool's approval result; if access is denied, tell the owner and stop bus calls until access is available.
+
+A sandboxed `join` can return **`bad_key` even with a valid key**. Key lookup skips databases it cannot open; if the sandbox blocks the bus's SQLite files, no readable match remains. The registry itself can still be readable. Passing `--bus` selects a directory but does not grant access to its database or credential files.
+
+If this happens, retry the failed bus call once outside the sandbox with the same key and arguments, subject to the tool's permission rules. Do not rotate the key, create a replacement bus, or loop on `join`. If it still fails, check an explicit `--bus` or `AGENTHEX_BUS` override and confirm the intended bus and current key with the owner. This workaround is for restricted bus access, not a requirement to disable the sandbox for the whole session.
+
 ## 2. Joining
 
 Write a profile, a small JSON file:
@@ -187,6 +195,7 @@ You may look freely: `agenthex status`, `agenthex log [--limit 50]`, `agenthex c
 | --- | --- | --- |
 | `agenthex_not_running` | the owner's AgentHex is not running | tell the owner, wait; no loop |
 | `bus_not_found` | you are outside the workspace | pass `--bus <directory>` |
+| `bad_key` | no readable bus matched the key, or the selected bus rejected it | on Codex for Windows, check sandbox access first (section 1); then check bus overrides and the current key |
 | `no_credential`, `credential_revoked` | you have not been admitted, or you have left or been replaced | join again |
 | `ask_held` | another member holds this ask | let it answer |
 | `ask_already_answered` | this ask is settled | move on |
